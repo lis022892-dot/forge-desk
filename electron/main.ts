@@ -1,0 +1,328 @@
+import { BrowserWindow, app, clipboard, dialog, ipcMain, shell } from 'electron';
+import path from 'node:path';
+import { Store } from './store';
+import { ViewManager } from './viewManager';
+import { exportBackup, importBackup } from './backup';
+import { parseSkillBundle } from './skillBundle';
+import { hashPin, verifyPin } from './pin';
+import type { Account } from './types';
+import { DEFAULT_URL } from './types';
+
+let win: BrowserWindow | null = null;
+let store: Store;
+let views: ViewManager;
+let locked = false;
+
+function pushState(): void {
+  if (!win || win.isDestroyed()) return;
+  const data = store.get();
+  win.webContents.send('state:push', {
+    accounts: data.accounts,
+    settings: data.settings,
+    cooldowns: data.cooldowns,
+    activeAccountId: views.getActiveId(),
+    split: views.getSplit(),
+    runtime: views.runtimeStates(),
+    locked,
+    pinSet: Boolean(data.pinHash),
+  });
+}
+
+function newId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function createWindow(): void {
+  win = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 480,
+    minHeight: 600,
+    backgroundColor: '#0c0c0e',
+    title: 'ForgeDesk',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith('file://') && !url.startsWith('http://localhost')) e.preventDefault();
+  });
+
+  views = new ViewManager(win, {
+    onLoginLost: (account) => {
+      views.notify('ForgeDesk · 掉登录提醒', `账号「${account.name}」似乎已退出登录，请重新登录。`);
+    },
+    onProfile: () => pushState(),
+    onStateChanged: () => pushState(),
+    onShortcutInput: (input) => handleShortcut(input),
+  });
+  views.setAccounts(store.get().accounts);
+
+  const data = store.get();
+  locked = data.settings.pinEnabled && data.settings.lockOnStart && Boolean(data.pinHash);
+  if (!locked) {
+    const first = data.accounts.find((a) => a.id === data.activeAccountId) ?? data.accounts[0];
+    if (first) views.activate(first.id);
+    if (data.split?.rightId) views.setSplit(data.split.rightId, data.split.ratio);
+  }
+
+  if (process.env.VITE_DEV_SERVER_URL) {
+    void win.loadURL(process.env.VITE_DEV_SERVER_URL);
+  } else if (app.isPackaged) {
+    void win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  } else {
+    void win.loadURL('http://localhost:5173');
+  }
+
+  win.webContents.on('before-input-event', (_e, input) => {
+    handleShortcut(input);
+  });
+  win.on('closed', () => {
+    win = null;
+  });
+}
+
+function handleShortcut(input: Electron.Input): void {
+  if (input.type !== 'keyDown' || locked) return;
+  const mod = input.control || input.meta;
+  if (!mod) return;
+  const key = input.key.toLowerCase();
+  const data = store.get();
+  if (/^[1-9]$/.test(key)) {
+    const account = data.accounts[Number(key) - 1];
+    if (account) activateAccount(account.id);
+  } else if (key === 'tab') {
+    const ids = data.accounts.map((a) => a.id);
+    if (ids.length < 2) return;
+    const idx = ids.indexOf(views.getActiveId() ?? '');
+    const next = ids[(idx + (input.shift ? -1 : 1) + ids.length) % ids.length];
+    activateAccount(next);
+  } else if (key === 'f') {
+    win?.webContents.send('shortcut', 'find');
+  } else if (key === 'r') {
+    views.reloadActive();
+  } else if (key === '=' || key === '+') {
+    views.zoomActive(0.5);
+  } else if (key === '-') {
+    views.zoomActive(-0.5);
+  } else if (key === '0') {
+    views.zoomActive('reset');
+  } else if (key === 'm') {
+    const mini = views.toggleMini();
+    win?.webContents.send('shortcut', 'mini', mini ? 1 : 0);
+  }
+}
+
+function activateAccount(id: string): void {
+  views.activate(id);
+  store.update((d) => {
+    d.activeAccountId = id;
+  });
+  pushState();
+}
+
+function checkCooldowns(): void {
+  const now = Date.now();
+  const data = store.get();
+  const expired = data.cooldowns.filter((c) => c.endsAt <= now);
+  if (!expired.length) return;
+  for (const c of expired) {
+    const account = data.accounts.find((a) => a.id === c.accountId);
+    views.notify('ForgeDesk · 冷却结束', `账号「${account?.name ?? c.accountId}」的 ${c.minutes} 分钟冷却已结束。`);
+  }
+  store.update((d) => {
+    d.cooldowns = d.cooldowns.filter((c) => c.endsAt > now);
+  });
+  pushState();
+}
+
+function registerIpc(): void {
+  ipcMain.handle('state:get', () => {
+    const data = store.get();
+    return {
+      accounts: data.accounts,
+      settings: data.settings,
+      cooldowns: data.cooldowns,
+      activeAccountId: views.getActiveId(),
+      split: views.getSplit(),
+      runtime: views.runtimeStates(),
+      locked,
+      pinSet: Boolean(data.pinHash),
+    };
+  });
+
+  ipcMain.handle('account:add', (_e, input: { name: string; note: string; url: string }) => {
+    const account: Account = {
+      id: newId(),
+      name: input.name.trim() || '未命名账号',
+      note: input.note ?? '',
+      url: (input.url || '').trim() || DEFAULT_URL,
+      pinned: false,
+      createdAt: Date.now(),
+    };
+    store.update((d) => d.accounts.push(account));
+    views.setAccounts(store.get().accounts);
+    activateAccount(account.id);
+    return account;
+  });
+
+  ipcMain.handle('account:update', (_e, id: string, patch: Partial<Account>) => {
+    store.update((d) => {
+      const a = d.accounts.find((x) => x.id === id);
+      if (a) Object.assign(a, patch, { id: a.id });
+    });
+    views.setAccounts(store.get().accounts);
+    pushState();
+  });
+
+  ipcMain.handle('account:remove', (_e, id: string) => {
+    store.update((d) => {
+      d.accounts = d.accounts.filter((a) => a.id !== id);
+      d.cooldowns = d.cooldowns.filter((c) => c.accountId !== id);
+      if (d.activeAccountId === id) d.activeAccountId = d.accounts[0]?.id ?? null;
+      if (d.split?.rightId === id) d.split = null;
+    });
+    views.setAccounts(store.get().accounts);
+    const next = store.get().accounts[0];
+    if (next) activateAccount(next.id);
+    pushState();
+  });
+
+  ipcMain.handle('view:activate', (_e, id: string) => activateAccount(id));
+  ipcMain.handle('view:split', (_e, rightId: string | null, ratio?: number) => {
+    views.setSplit(rightId, ratio ?? 0.5);
+    store.update((d) => {
+      d.split = rightId ? { leftId: views.getActiveId(), rightId, ratio: ratio ?? 0.5 } : null;
+    });
+    pushState();
+  });
+  ipcMain.handle('view:splitRatio', (_e, ratio: number) => {
+    views.setSplitRatio(ratio);
+    store.update((d) => {
+      if (d.split) d.split.ratio = ratio;
+    });
+  });
+  ipcMain.handle('view:hibernate', (_e, id: string) => views.hibernate(id));
+  ipcMain.handle('view:reload', () => views.reloadActive());
+  ipcMain.handle('view:zoom', (_e, delta: number | 'reset') => views.zoomActive(delta));
+  ipcMain.handle('view:find', (_e, text: string, forward?: boolean) => views.findInActive(text, forward ?? true));
+  ipcMain.handle('view:mini', () => views.toggleMini());
+
+  ipcMain.handle('cooldown:set', (_e, id: string, minutes: number) => {
+    store.update((d) => {
+      d.cooldowns = d.cooldowns.filter((c) => c.accountId !== id);
+      d.cooldowns.push({ accountId: id, minutes, endsAt: Date.now() + minutes * 60_000 });
+    });
+    pushState();
+  });
+  ipcMain.handle('cooldown:clear', (_e, id: string) => {
+    store.update((d) => {
+      d.cooldowns = d.cooldowns.filter((c) => c.accountId !== id);
+    });
+    pushState();
+  });
+
+  ipcMain.handle('settings:update', (_e, patch: Partial<{ autoHibernateMinutes: number; pinEnabled: boolean; lockOnStart: boolean }>) => {
+    store.update((d) => Object.assign(d.settings, patch));
+    pushState();
+  });
+
+  ipcMain.handle('pin:set', (_e, pin: string) => {
+    if (!/^\d{4,8}$/.test(pin)) throw new Error('PIN 须为 4–8 位数字');
+    store.update((d) => {
+      d.pinHash = hashPin(pin);
+      d.settings.pinEnabled = true;
+    });
+    pushState();
+  });
+  ipcMain.handle('pin:verify', (_e, pin: string) => {
+    const ok = verifyPin(pin, store.get().pinHash);
+    if (ok) {
+      locked = false;
+      const data = store.get();
+      const first = data.accounts.find((a) => a.id === data.activeAccountId) ?? data.accounts[0];
+      if (first) views.activate(first.id);
+    }
+    pushState();
+    return ok;
+  });
+  ipcMain.handle('pin:lock', () => {
+    if (store.get().pinHash) locked = true;
+    pushState();
+  });
+
+  ipcMain.handle('backup:export', async () => {
+    if (!win) return null;
+    const result = await dialog.showSaveDialog(win, {
+      title: '导出 ForgeDesk 环境备份',
+      defaultPath: `forge-desk-backup-${new Date().toISOString().slice(0, 10)}.zip`,
+      filters: [{ name: 'ZIP', extensions: ['zip'] }],
+    });
+    if (result.canceled || !result.filePath) return null;
+    return exportBackup(result.filePath, store.get());
+  });
+
+  ipcMain.handle('backup:import', async () => {
+    if (!win) return null;
+    const result = await dialog.showOpenDialog(win, {
+      title: '导入 ForgeDesk 环境备份',
+      filters: [{ name: 'ZIP', extensions: ['zip'] }],
+      properties: ['openFile'],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const data = importBackup(result.filePaths[0]); // 内部先校验 manifest
+    const keepPin = store.get().pinHash;
+    store.update((d) => {
+      d.accounts = data.accounts;
+      d.settings = data.settings;
+      d.cooldowns = data.cooldowns ?? [];
+      d.activeAccountId = data.activeAccountId;
+      d.split = data.split;
+      d.pinHash = keepPin; // 备份不含 PIN，保留本机 PIN
+    });
+    views.setAccounts(store.get().accounts);
+    const first = store.get().accounts[0];
+    if (first) activateAccount(first.id);
+    pushState();
+    return { accounts: store.get().accounts.length };
+  });
+
+  ipcMain.handle('skill:pick', async () => {
+    if (!win) return null;
+    const result = await dialog.showOpenDialog(win, {
+      title: '选择技能包 zip',
+      filters: [{ name: 'ZIP', extensions: ['zip'] }],
+      properties: ['openFile'],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return parseSkillBundle(result.filePaths[0]);
+  });
+
+  ipcMain.handle('skill:fill', async (_e, text: string) => {
+    const ok = await views.fillPrompt(text);
+    if (!ok) clipboard.writeText(text);
+    return ok;
+  });
+  ipcMain.handle('clipboard:write', (_e, text: string) => clipboard.writeText(text));
+  ipcMain.handle('shell:open', (_e, url: string) => shell.openExternal(url));
+}
+
+app.whenReady().then(() => {
+  store = new Store();
+  registerIpc();
+  createWindow();
+  setInterval(checkCooldowns, 15_000);
+  setInterval(() => views.autoHibernate(store.get().settings.autoHibernateMinutes), 60_000);
+  setInterval(pushState, 10_000); // 内存读数刷新
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
