@@ -1,0 +1,44 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+const api = {
+  getState: () => ipcRenderer.invoke('state:get'),
+  addAccount: (input: { name: string; note: string; url: string }) => ipcRenderer.invoke('account:add', input),
+  updateAccount: (id: string, patch: Partial<{ name: string; note: string; url: string; pinned: boolean }>) =>
+    ipcRenderer.invoke('account:update', id, patch),
+  removeAccount: (id: string) => ipcRenderer.invoke('account:remove', id),
+  activate: (id: string) => ipcRenderer.invoke('view:activate', id),
+  setSplit: (rightId: string | null, ratio?: number) => ipcRenderer.invoke('view:split', rightId, ratio),
+  setSplitRatio: (ratio: number) => ipcRenderer.invoke('view:splitRatio', ratio),
+  hibernate: (id: string) => ipcRenderer.invoke('view:hibernate', id),
+  reload: () => ipcRenderer.invoke('view:reload'),
+  zoom: (delta: number | 'reset') => ipcRenderer.invoke('view:zoom', delta),
+  find: (text: string, forward?: boolean) => ipcRenderer.invoke('view:find', text, forward),
+  toggleMini: () => ipcRenderer.invoke('view:mini'),
+  setCooldown: (id: string, minutes: number) => ipcRenderer.invoke('cooldown:set', id, minutes),
+  clearCooldown: (id: string) => ipcRenderer.invoke('cooldown:clear', id),
+  updateSettings: (patch: Partial<{ autoHibernateMinutes: number; pinEnabled: boolean; lockOnStart: boolean }>) =>
+    ipcRenderer.invoke('settings:update', patch),
+  setPin: (pin: string) => ipcRenderer.invoke('pin:set', pin),
+  verifyPin: (pin: string) => ipcRenderer.invoke('pin:verify', pin),
+  lock: () => ipcRenderer.invoke('pin:lock'),
+  exportBackup: () => ipcRenderer.invoke('backup:export'),
+  importBackup: () => ipcRenderer.invoke('backup:import'),
+  pickSkillBundle: () => ipcRenderer.invoke('skill:pick'),
+  fillPrompt: (text: string) => ipcRenderer.invoke('skill:fill', text),
+  copyText: (text: string) => ipcRenderer.invoke('clipboard:write', text),
+  openExternal: (url: string) => ipcRenderer.invoke('shell:open', url),
+  onState: (cb: (state: unknown) => void) => {
+    const listener = (_e: unknown, state: unknown) => cb(state);
+    ipcRenderer.on('state:push', listener as never);
+    return () => ipcRenderer.removeListener('state:push', listener as never);
+  },
+  onShortcut: (cb: (action: string, payload?: number) => void) => {
+    const listener = (_e: unknown, action: string, payload?: number) => cb(action, payload);
+    ipcRenderer.on('shortcut', listener as never);
+    return () => ipcRenderer.removeListener('shortcut', listener as never);
+  },
+};
+
+contextBridge.exposeInMainWorld('forgeDesk', api);
+
+export type ForgeDeskApi = typeof api;
