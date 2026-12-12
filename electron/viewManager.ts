@@ -217,6 +217,14 @@ export class ViewManager {
     return { rightId: this.splitRightId, ratio: this.splitRatio };
   }
 
+  private overlayOpen = false;
+
+  /** 弹窗打开时隐藏原生网页视图，否则弹窗被网页盖住点不到 */
+  setOverlay(open: boolean): void {
+    this.overlayOpen = open;
+    this.layout();
+  }
+
   private layout(): void {
     const [w, h] = this.win.getContentSize();
     const x0 = this.miniMode ? 0 : SIDEBAR_WIDTH;
@@ -224,6 +232,7 @@ export class ViewManager {
     const areaW = Math.max(0, w - x0);
     const areaH = Math.max(0, h - y0);
     for (const entry of this.entries.values()) {
+      if (this.overlayOpen) { entry.view.setVisible(false); continue; }
       const isActive = entry.accountId === this.activeId;
       const isRight = entry.accountId === this.splitRightId;
       if (this.splitRightId && (isActive || isRight)) {

@@ -211,6 +211,7 @@ function registerIpc(): void {
   ipcMain.handle('view:zoom', (_e, delta: number | 'reset') => views.zoomActive(delta));
   ipcMain.handle('view:find', (_e, text: string, forward?: boolean) => views.findInActive(text, forward ?? true));
   ipcMain.handle('view:mini', () => views.toggleMini());
+  ipcMain.handle('view:overlay', (_e, open: boolean) => views.setOverlay(open));
 
   ipcMain.handle('cooldown:set', (_e, id: string, minutes: number) => {
     store.update((d) => {

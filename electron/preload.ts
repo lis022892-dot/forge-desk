@@ -14,6 +14,7 @@ const api = {
   zoom: (delta: number | 'reset') => ipcRenderer.invoke('view:zoom', delta),
   find: (text: string, forward?: boolean) => ipcRenderer.invoke('view:find', text, forward),
   toggleMini: () => ipcRenderer.invoke('view:mini'),
+  setOverlay: (open: boolean) => ipcRenderer.invoke('view:overlay', open),
   setCooldown: (id: string, minutes: number) => ipcRenderer.invoke('cooldown:set', id, minutes),
   clearCooldown: (id: string) => ipcRenderer.invoke('cooldown:clear', id),
   updateSettings: (patch: Partial<{ autoHibernateMinutes: number; pinEnabled: boolean; lockOnStart: boolean }>) =>
