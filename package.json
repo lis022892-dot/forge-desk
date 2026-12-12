@@ -1,0 +1,62 @@
+{
+  "author": "ForgeDesk",
+  "build": {
+    "appId": "com.forgedesk.app",
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "nsis": {
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "oneClick": false
+    },
+    "portable": {
+      "artifactName": "ForgeDesk-${version}-portable.exe"
+    },
+    "productName": "ForgeDesk",
+    "win": {
+      "artifactName": "ForgeDesk-${version}-${arch}.${ext}",
+      "target": [
+        "portable",
+        "nsis"
+      ]
+    },
+    "directories": {
+      "output": "release"
+    }
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "description": "ForgeDesk — 多 Muse 账号桌面工作台（自研，数据全本地，零遥测）",
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/adm-zip": "^0.5.7",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "concurrently": "^9.1.2",
+    "electron": "^36.2.0",
+    "electron-builder": "^26.0.12",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "wait-on": "^8.0.3"
+  },
+  "license": "MIT",
+  "main": "dist-electron/main.js",
+  "name": "forge-desk",
+  "scripts": {
+    "build": "vite build && tsc -p tsconfig.electron.json",
+    "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron .\"",
+    "dist": "npm run build && electron-builder --win portable nsis",
+    "dist:dir": "npm run build && electron-builder --dir",
+    "start": "electron .",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json"
+  },
+  "version": "1.0.0"
+}
