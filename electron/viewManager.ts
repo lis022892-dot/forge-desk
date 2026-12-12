@@ -1,0 +1,354 @@
+import { BrowserWindow, Notification, WebContentsView, app, session, shell } from 'electron';
+import type { Account, AccountRuntime } from './types';
+
+const SIDEBAR_WIDTH = 264;
+const TOPBAR_HEIGHT = 48;
+
+const ALLOWED_HOSTS = [
+  'muse.ai',
+  'accounts.google.com',
+  'appleid.apple.com',
+  'facebook.com',
+  'www.facebook.com',
+  'github.com',
+];
+const LOGIN_RE = /\/(login|signin|sign-in|auth|oauth|authorize)(\/|$|\?)/i;
+
+export function isAllowedUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    return ALLOWED_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
+interface ViewEntry {
+  view: WebContentsView;
+  accountId: string;
+  lastActiveAt: number;
+  loggedOut: boolean;
+  profileName: string | null;
+  profileAvatar: string | null;
+}
+
+export interface ViewManagerEvents {
+  onLoginLost: (account: Account) => void;
+  onProfile: (accountId: string, name: string | null, avatar: string | null) => void;
+  onStateChanged: () => void;
+  onShortcutInput: (input: Electron.Input) => void;
+}
+
+export class ViewManager {
+  private entries = new Map<string, ViewEntry>();
+  private accounts = new Map<string, Account>();
+  private activeId: string | null = null;
+  private splitRightId: string | null = null;
+  private splitRatio = 0.5;
+  private miniMode = false;
+  private savedBounds: Electron.Rectangle | null = null;
+
+  constructor(private win: BrowserWindow, private events: ViewManagerEvents) {
+    win.on('resize', () => this.layout());
+  }
+
+  setAccounts(accounts: Account[]): void {
+    this.accounts = new Map(accounts.map((a) => [a.id, a]));
+    for (const id of [...this.entries.keys()]) {
+      if (!this.accounts.has(id)) this.destroyView(id);
+    }
+  }
+
+  getActiveId(): string | null {
+    return this.activeId;
+  }
+
+  private ensureView(account: Account): ViewEntry {
+    const existing = this.entries.get(account.id);
+    if (existing) return existing;
+    const ses = session.fromPartition(`persist:forge-acct-${account.id}`);
+    ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    const view = new WebContentsView({
+      webPreferences: {
+        session: ses,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    const entry: ViewEntry = {
+      view,
+      accountId: account.id,
+      lastActiveAt: Date.now(),
+      loggedOut: false,
+      profileName: null,
+      profileAvatar: null,
+    };
+    this.entries.set(account.id, entry);
+    this.wireNavigation(account, entry);
+    this.win.contentView.addChildView(view);
+    void view.webContents.loadURL(account.url);
+    return entry;
+  }
+
+  private wireNavigation(account: Account, entry: ViewEntry): void {
+    const wc = entry.view.webContents;
+    wc.setWindowOpenHandler(({ url }) => {
+      if (isAllowedUrl(url)) {
+        // OAuth/登录弹窗继承当前账号分区
+        const popup = new BrowserWindow({
+          width: 520,
+          height: 680,
+          parent: this.win,
+          webPreferences: {
+            session: wc.session,
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+          },
+        });
+        popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        void popup.loadURL(url);
+      } else {
+        void shell.openExternal(url);
+      }
+      return { action: 'deny' };
+    });
+    const guard = (event: Electron.Event, url: string) => {
+      if (!isAllowedUrl(url)) {
+        event.preventDefault();
+        void shell.openExternal(url);
+      }
+    };
+    wc.on('will-navigate', guard);
+    wc.on('will-redirect', guard);
+    const checkLogin = (url: string) => {
+      const lost = LOGIN_RE.test(url) && !/muse\.ai\/?$/.test(url);
+      if (lost && !entry.loggedOut) {
+        entry.loggedOut = true;
+        this.events.onLoginLost(account);
+      } else if (!lost && entry.loggedOut && /muse\.ai/.test(url)) {
+        entry.loggedOut = false;
+      }
+      this.events.onStateChanged();
+    };
+    wc.on('did-navigate', (_e, url) => {
+      checkLogin(url);
+      void this.scrapeProfile(entry);
+    });
+    wc.on('did-navigate-in-page', (_e, url) => checkLogin(url));
+    wc.on('did-finish-load', () => void this.scrapeProfile(entry));
+    wc.on('before-input-event', (_e, input) => this.events.onShortcutInput(input));
+  }
+
+  /** 尽力而为：从页面 DOM 抓 Muse 名字/头像，失败静默 */
+  private async scrapeProfile(entry: ViewEntry): Promise<void> {
+    try {
+      const result = (await entry.view.webContents.executeJavaScript(`(() => {
+        const imgs = [...document.querySelectorAll('img')];
+        const avatar = imgs.find(i => /avatar|profile/i.test(i.alt || '') || /avatar/i.test(i.src || ''));
+        const nameEl = document.querySelector('[data-testid*="agent-name" i], [class*="agent-name" i]');
+        return { avatar: avatar ? avatar.src : null, name: nameEl ? nameEl.textContent.trim().slice(0, 40) : null };
+      })()`)) as { avatar: string | null; name: string | null };
+      if (result.avatar !== entry.profileAvatar || result.name !== entry.profileName) {
+        entry.profileAvatar = result.avatar;
+        entry.profileName = result.name;
+        this.events.onProfile(entry.accountId, result.name, result.avatar);
+      }
+    } catch {
+      // 页面结构变化时静默失败，侧边栏回退默认头像
+    }
+  }
+
+  activate(accountId: string): void {
+    const account = this.accounts.get(accountId);
+    if (!account) return;
+    this.activeId = accountId;
+    const entry = this.ensureView(account);
+    entry.lastActiveAt = Date.now();
+    entry.view.setVisible(true);
+    this.layout();
+    entry.view.webContents.focus();
+    this.events.onStateChanged();
+  }
+
+  setSplit(rightId: string | null, ratio = 0.5): void {
+    this.splitRightId = rightId;
+    this.splitRatio = Math.min(0.75, Math.max(0.25, ratio));
+    if (rightId) {
+      const account = this.accounts.get(rightId);
+      if (account) {
+        const entry = this.ensureView(account);
+        entry.lastActiveAt = Date.now();
+        entry.view.setVisible(true);
+      }
+    }
+    this.layout();
+    this.events.onStateChanged();
+  }
+
+  setSplitRatio(ratio: number): void {
+    this.splitRatio = Math.min(0.75, Math.max(0.25, ratio));
+    this.layout();
+  }
+
+  getSplit(): { rightId: string | null; ratio: number } {
+    return { rightId: this.splitRightId, ratio: this.splitRatio };
+  }
+
+  private layout(): void {
+    const [w, h] = this.win.getContentSize();
+    const x0 = this.miniMode ? 0 : SIDEBAR_WIDTH;
+    const y0 = this.miniMode ? 0 : TOPBAR_HEIGHT;
+    const areaW = Math.max(0, w - x0);
+    const areaH = Math.max(0, h - y0);
+    for (const entry of this.entries.values()) {
+      const isActive = entry.accountId === this.activeId;
+      const isRight = entry.accountId === this.splitRightId;
+      if (this.splitRightId && (isActive || isRight)) {
+        const leftW = Math.round(areaW * this.splitRatio);
+        if (isActive) entry.view.setBounds({ x: x0, y: y0, width: leftW, height: areaH });
+        else entry.view.setBounds({ x: x0 + leftW, y: y0, width: areaW - leftW, height: areaH });
+        entry.view.setVisible(true);
+      } else if (isActive) {
+        entry.view.setBounds({ x: x0, y: y0, width: areaW, height: areaH });
+        entry.view.setVisible(true);
+      } else {
+        entry.view.setVisible(false);
+      }
+    }
+  }
+
+  hibernate(accountId: string): void {
+    if (accountId === this.activeId || accountId === this.splitRightId) return;
+    this.destroyView(accountId);
+    this.events.onStateChanged();
+  }
+
+  private destroyView(accountId: string): void {
+    const entry = this.entries.get(accountId);
+    if (!entry) return;
+    this.win.contentView.removeChildView(entry.view);
+    entry.view.webContents.close();
+    this.entries.delete(accountId);
+  }
+
+  /** 定时自动休眠：返回被休眠的账号 id 列表 */
+  autoHibernate(minutes: number): string[] {
+    if (minutes <= 0) return [];
+    const cutoff = Date.now() - minutes * 60_000;
+    const slept: string[] = [];
+    for (const entry of [...this.entries.values()]) {
+      const account = this.accounts.get(entry.accountId);
+      if (!account || account.pinned) continue;
+      if (entry.accountId === this.activeId || entry.accountId === this.splitRightId) continue;
+      if (entry.lastActiveAt < cutoff) {
+        this.destroyView(entry.accountId);
+        slept.push(entry.accountId);
+      }
+    }
+    if (slept.length) this.events.onStateChanged();
+    return slept;
+  }
+
+  reloadActive(): void {
+    const entry = this.activeId ? this.entries.get(this.activeId) : undefined;
+    entry?.view.webContents.reload();
+  }
+
+  zoomActive(delta: number | 'reset'): void {
+    const entry = this.activeId ? this.entries.get(this.activeId) : undefined;
+    if (!entry) return;
+    const wc = entry.view.webContents;
+    wc.setZoomLevel(delta === 'reset' ? 0 : wc.getZoomLevel() + delta);
+    this.events.onStateChanged();
+  }
+
+  findInActive(text: string, forward = true): void {
+    const entry = this.activeId ? this.entries.get(this.activeId) : undefined;
+    if (!entry) return;
+    if (!text) {
+      entry.view.webContents.stopFindInPage('clearSelection');
+      return;
+    }
+    entry.view.webContents.findInPage(text, { forward });
+  }
+
+  toggleMini(): boolean {
+    if (!this.miniMode) {
+      this.savedBounds = this.win.getBounds();
+      this.win.setBounds({ width: 420, height: 680 });
+      this.win.setAlwaysOnTop(true);
+      this.miniMode = true;
+    } else {
+      this.win.setAlwaysOnTop(false);
+      if (this.savedBounds) this.win.setBounds(this.savedBounds);
+      this.miniMode = false;
+    }
+    this.layout();
+    return this.miniMode;
+  }
+
+  /** 把文本填入当前账号聊天输入框（尽力而为） */
+  async fillPrompt(text: string): Promise<boolean> {
+    const entry = this.activeId ? this.entries.get(this.activeId) : undefined;
+    if (!entry) return false;
+    try {
+      const literal = JSON.stringify(text);
+      const ok = (await entry.view.webContents.executeJavaScript(`(() => {
+        const el = document.querySelector('textarea, [contenteditable="true"], [role="textbox"]');
+        if (!el) return false;
+        el.focus();
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+          const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set;
+          if (setter) setter.call(el, ${literal});
+          else el.value = ${literal};
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        } else {
+          document.execCommand('insertText', false, ${literal});
+        }
+        return true;
+      })()`)) as boolean;
+      return ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  runtimeStates(): AccountRuntime[] {
+    const metrics = app.getAppMetrics();
+    const byPid = new Map(metrics.map((m) => [m.pid, m]));
+    return [...this.accounts.values()].map((account) => {
+      const entry = this.entries.get(account.id);
+      if (!entry) {
+        return {
+          id: account.id,
+          state: 'sleeping' as const,
+          memoryMB: null,
+          loggedOut: false,
+          zoom: 0,
+          profileName: null,
+          profileAvatar: null,
+        };
+      }
+      const pid = entry.view.webContents.getOSProcessId();
+      const metric = byPid.get(pid);
+      // 近似归属：渲染进程工作集（MB），非精确值
+      const memoryMB = metric ? Math.round((metric.memory.workingSetSize / 1024) * 10) / 10 : null;
+      return {
+        id: account.id,
+        state: entry.accountId === this.activeId || entry.accountId === this.splitRightId ? ('active' as const) : ('background' as const),
+        memoryMB,
+        loggedOut: entry.loggedOut,
+        zoom: entry.view.webContents.getZoomLevel(),
+        profileName: entry.profileName,
+        profileAvatar: entry.profileAvatar,
+      };
+    });
+  }
+
+  notify(title: string, body: string): void {
+    if (Notification.isSupported()) new Notification({ title, body }).show();
+  }
+}
