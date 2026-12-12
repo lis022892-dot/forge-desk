@@ -6,19 +6,39 @@ const TOPBAR_HEIGHT = 48;
 
 const ALLOWED_HOSTS = [
   'muse.ai',
-  'accounts.google.com',
-  'appleid.apple.com',
+  'meta.com',
   'facebook.com',
-  'www.facebook.com',
+  'instagram.com',
+  'accounts.google.com',
+  'google.com',
+  'appleid.apple.com',
+  'apple.com',
   'github.com',
+  'microsoftonline.com',
+  'live.com',
+  'grok.com',
+  'x.ai',
+  'gemini.google.com',
+  'doubao.com',
+  'chatgpt.com',
+  'openai.com',
+  'claude.ai',
+  'anthropic.com',
 ];
 const LOGIN_RE = /\/(login|signin|sign-in|auth|oauth|authorize)(\/|$|\?)/i;
 
-export function isAllowedUrl(raw: string): boolean {
+export function isAllowedUrl(raw: string, accountUrl?: string): boolean {
   try {
     const u = new URL(raw);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    return ALLOWED_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith(`.${h}`));
+    if (ALLOWED_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith(`.${h}`))) return true;
+    // 账号自己填的网址域名自动放行（含子域名）
+    if (accountUrl) {
+      const a = new URL(accountUrl);
+      const root = a.hostname.replace(/^www\./, '');
+      if (u.hostname === a.hostname || u.hostname.endsWith(`.${root}`)) return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -95,7 +115,7 @@ export class ViewManager {
   private wireNavigation(account: Account, entry: ViewEntry): void {
     const wc = entry.view.webContents;
     wc.setWindowOpenHandler(({ url }) => {
-      if (isAllowedUrl(url)) {
+      if (isAllowedUrl(url, account.url)) {
         // OAuth/登录弹窗继承当前账号分区
         const popup = new BrowserWindow({
           width: 520,
@@ -116,7 +136,7 @@ export class ViewManager {
       return { action: 'deny' };
     });
     const guard = (event: Electron.Event, url: string) => {
-      if (!isAllowedUrl(url)) {
+      if (!isAllowedUrl(url, account.url)) {
         event.preventDefault();
         void shell.openExternal(url);
       }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, AppState, SkillBundleInfo } from './types';
+import { getLang, setLang, t, type Lang } from './i18n';
 
 const api = window.forgeDesk;
 
@@ -25,6 +26,12 @@ export default function App() {
   const [pinError, setPinError] = useState('');
   const [cooldownFor, setCooldownFor] = useState<string | null>(null);
   const [cooldownMinutes, setCooldownMinutes] = useState('30');
+  const [, setLangTick] = useState<Lang>(getLang());
+  useEffect(() => {
+    const h = () => setLangTick(getLang());
+    window.addEventListener('forgedesk-lang', h);
+    return () => window.removeEventListener('forgedesk-lang', h);
+  }, []);
   const contentRef = useRef<HTMLDivElement>(null);
   const toastTimer = useRef<number | undefined>(undefined);
 
@@ -61,13 +68,13 @@ export default function App() {
     return m;
   }, [state]);
 
-  if (!state) return <div className="content-hint">加载中…</div>;
+  if (!state) return <div className="content-hint">{t('加载中…')}</div>;
 
   if (state.locked) {
     return (
       <div className="lock-screen">
         <div className="logo">Forge<b>Desk</b></div>
-        <div style={{ color: 'var(--muted)' }}>已锁定，输入 PIN 解锁</div>
+        <div style={{ color: 'var(--muted)' }}>{t('已锁定，输入 PIN 解锁')}</div>
         <input
           className="pin-input"
           type="password"
@@ -78,7 +85,7 @@ export default function App() {
           onKeyDown={async (e) => {
             if (e.key !== 'Enter') return;
             const ok = (await api.verifyPin(pinInput)) as boolean;
-            if (!ok) setPinError('PIN 不正确');
+            if (!ok) setPinError(t('PIN 不正确'));
             setPinInput('');
           }}
         />
@@ -87,11 +94,11 @@ export default function App() {
           className="gold"
           onClick={async () => {
             const ok = (await api.verifyPin(pinInput)) as boolean;
-            if (!ok) setPinError('PIN 不正确');
+            if (!ok) setPinError(t('PIN 不正确'));
             setPinInput('');
           }}
         >
-          解锁
+          {t('解锁')}
         </button>
       </div>
     );
@@ -122,17 +129,17 @@ export default function App() {
       {!mini && (
         <div className="topbar">
           <div className="logo">Forge<b>Desk</b></div>
-          <span className="chip">多 Muse 账号工作台</span>
+          <span className="chip">{t('多 Muse 账号工作台')}</span>
           <div className="spacer" />
-          <button onClick={() => void api.reload()}>刷新 (Ctrl+R)</button>
-          <button onClick={() => setFindOpen(true)}>查找 (Ctrl+F)</button>
+          <button onClick={() => void api.reload()}>{t('刷新 (Ctrl+R)')}</button>
+          <button onClick={() => setFindOpen(true)}>{t('查找 (Ctrl+F)')}</button>
           <button
             onClick={async () => {
               const m = (await api.toggleMini()) as boolean;
               setMini(m);
             }}
           >
-            迷你小窗 (Ctrl+M)
+            {t('迷你小窗 (Ctrl+M)')}
           </button>
           <button
             onClick={async () => {
@@ -143,10 +150,10 @@ export default function App() {
               }
             }}
           >
-            导入技能包
+            {t('导入技能包')}
           </button>
-          <button onClick={() => setShowSettings(true)}>设置</button>
-          {state.pinSet && <button onClick={() => void api.lock()}>锁定</button>}
+          <button onClick={() => setShowSettings(true)}>{t('设置')}</button>
+          {state.pinSet && <button onClick={() => void api.lock()}>{t('锁定')}</button>}
         </div>
       )}
 
@@ -155,7 +162,7 @@ export default function App() {
           <div className="sidebar">
             <div className="sidebar-head">
               <h2>账号（{state.accounts.length}）</h2>
-              <button className="gold" onClick={() => setShowAccountForm('new')}>＋ 添加</button>
+              <button className="gold" onClick={() => setShowAccountForm('new')}>{t('＋ 添加')}</button>
             </div>
             <div className="account-list">
               {state.accounts.map((account, idx) => {
@@ -176,14 +183,14 @@ export default function App() {
                     <div className="account-main">
                       <div className="account-name">
                         {rt?.profileName ?? account.name}
-                        {account.pinned && <span className="chip">置顶</span>}
+                        {account.pinned && <span className="chip">{t('置顶')}</span>}
                         {idx < 9 && <span className="kbd">Ctrl+{idx + 1}</span>}
                       </div>
                       <div className="account-sub">
                         {account.note && <div>{account.note}</div>}
                         <div>
-                          {rt?.state === 'sleeping' ? '休眠中' : rt?.memoryMB != null ? `内存 ≈ ${rt.memoryMB} MB` : '运行中'}
-                          {rt?.loggedOut && <> <span className="chip out">掉登录</span></>}
+                          {rt?.state === 'sleeping' ? t('休眠中') : rt?.memoryMB != null ? `${t('内存')} ≈ ${rt.memoryMB} MB` : t('运行中')}
+                          {rt?.loggedOut && <> <span className="chip out">{t('掉登录')}</span></>}
                           {cd && <> <span className="chip cool">冷却 {fmtCountdown(cd.endsAt, now)}</span></>}
                         </div>
                       </div>
@@ -194,7 +201,7 @@ export default function App() {
                       )}
                       <button
                         className="icon"
-                        title={splitRight === account.id ? '关闭分屏' : '分屏打开'}
+                        title={splitRight === account.id ? t('关闭分屏') : t('分屏打开')}
                         onClick={() => void api.setSplit(splitRight === account.id ? null : account.id)}
                       >
                         ⧉
@@ -207,17 +214,17 @@ export default function App() {
               })}
               {state.accounts.length === 0 && (
                 <div style={{ color: 'var(--muted)', padding: 12, lineHeight: 1.7 }}>
-                  还没有账号。点「＋ 添加」建第一个，登录状态会独立保存在本机。
+                  {t('还没有账号。点「＋ 添加」建第一个，登录状态会独立保存在本机。')}
                 </div>
               )}
             </div>
             <div className="sidebar-foot">
               <div className="shortcuts">
-                <span className="kbd">Ctrl+1~9</span> 切账号 · <span className="kbd">Ctrl+Tab</span> 轮换<br />
-                <span className="kbd">Ctrl+F</span> 查找 · <span className="kbd">Ctrl+R</span> 刷新<br />
-                <span className="kbd">Ctrl+=/-</span> 缩放 · <span className="kbd">Ctrl+M</span> 迷你窗
+                <span className="kbd">Ctrl+1~9</span> {t('切账号 ·')} <span className="kbd">Ctrl+Tab</span> {t('轮换')}<br />
+                <span className="kbd">Ctrl+F</span> {t('查找 ·')} <span className="kbd">Ctrl+R</span> {t('刷新')}<br />
+                <span className="kbd">Ctrl+=/-</span> {t('缩放 ·')} <span className="kbd">Ctrl+M</span> {t('迷你窗')}
               </div>
-              <div style={{ color: 'var(--muted)', fontSize: 11 }}>数据全本地 · 零遥测 · 无自动更新</div>
+              <div style={{ color: 'var(--muted)', fontSize: 11 }}>{t('数据全本地 · 零遥测 · 无自动更新')}</div>
             </div>
           </div>
         )}
@@ -225,9 +232,9 @@ export default function App() {
         <div className="content" ref={contentRef}>
           {state.accounts.length === 0 && (
             <div className="content-hint">
-              <div style={{ fontSize: 18 }}>欢迎使用 ForgeDesk</div>
-              <div>添加一个 Muse 账号开始。每个账号的登录状态互相隔离、保存在本机。</div>
-              <button className="gold" onClick={() => setShowAccountForm('new')}>添加账号</button>
+              <div style={{ fontSize: 18 }}>{t('欢迎使用 ForgeDesk')}</div>
+              <div>{t('添加一个 Muse 账号开始。每个账号的登录状态互相隔离、保存在本机。')}</div>
+              <button className="gold" onClick={() => setShowAccountForm('new')}>{t('添加账号')}</button>
             </div>
           )}
           {splitRight && (
@@ -276,14 +283,14 @@ export default function App() {
                   setMini(m);
                 }}
               >
-                退出迷你窗
+                {t('退出迷你窗')}
               </button>
             </div>
           )}
           {active && !mini && (
             <div style={{ position: 'absolute', bottom: 8, right: 12, color: 'var(--muted)', fontSize: 11, zIndex: 4 }}>
               当前：{active.name}
-              {splitRight ? ' · 分屏中（拖中间分割线调比例）' : ''}
+              {splitRight ? t(' · 分屏中（拖中间分割线调比例）') : ''}
             </div>
           )}
         </div>
@@ -307,9 +314,9 @@ export default function App() {
       {cooldownFor && (
         <div className="modal-mask" onClick={() => setCooldownFor(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>设定额度冷却</h3>
+            <h3>{t('设定额度冷却')}</h3>
             <div className="field">
-              <label>冷却分钟数（到期桌面通知）</label>
+              <label>{t('冷却分钟数（到期桌面通知）')}</label>
               <input type="number" min={1} value={cooldownMinutes} onChange={(e) => setCooldownMinutes(e.target.value)} />
             </div>
             <div className="row">
@@ -318,8 +325,8 @@ export default function App() {
               ))}
             </div>
             <div className="row end">
-              <button onClick={() => { void api.clearCooldown(cooldownFor); setCooldownFor(null); }}>清除冷却</button>
-              <button onClick={() => setCooldownFor(null)}>取消</button>
+              <button onClick={() => { void api.clearCooldown(cooldownFor); setCooldownFor(null); }}>{t('清除冷却')}</button>
+              <button onClick={() => setCooldownFor(null)}>{t('取消')}</button>
               <button
                 className="gold"
                 onClick={() => {
@@ -328,7 +335,7 @@ export default function App() {
                   showToast('冷却已设定');
                 }}
               >
-                设定
+                {t('设定')}
               </button>
             </div>
           </div>
@@ -356,21 +363,21 @@ export default function App() {
               ))}
             </div>
             <div className="field" style={{ marginTop: 12 }}>
-              <label>导入提示词</label>
+              <label>{t('导入提示词')}</label>
               <textarea className="prompt-box" readOnly value={skillInfo.prompt} />
             </div>
             <div className="row end">
-              <button onClick={() => { void api.copyText(skillInfo.prompt); showToast('已复制到剪贴板'); }}>复制提示词</button>
-              <button onClick={() => setShowSkill(false)}>关闭</button>
+              <button onClick={() => { void api.copyText(skillInfo.prompt); showToast('已复制到剪贴板'); }}>{t('复制提示词')}</button>
+              <button onClick={() => setShowSkill(false)}>{t('关闭')}</button>
               <button
                 className="gold"
                 onClick={async () => {
                   const ok = (await api.fillPrompt(skillInfo.prompt)) as boolean;
                   setShowSkill(false);
-                  showToast(ok ? '已填入当前账号输入框，检查后按发送' : '自动填入失败，提示词已复制到剪贴板，请手动粘贴');
+                  showToast(ok ? t('已填入当前账号输入框，检查后按发送') : t('自动填入失败，提示词已复制到剪贴板，请手动粘贴'));
                 }}
               >
-                填入当前账号
+                {t('填入当前账号')}
               </button>
             </div>
           </div>
@@ -400,22 +407,22 @@ function AccountForm({
   return (
     <div className="modal-mask" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h3>{account ? '编辑账号' : '添加账号'}</h3>
+        <h3>{account ? t('编辑账号') : t('添加账号')}</h3>
         <div className="field">
-          <label>账号名称</label>
+          <label>{t('账号名称')}</label>
           <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="如：主号 / 备用号" />
         </div>
         <div className="field">
-          <label>备注</label>
+          <label>{t('备注')}</label>
           <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="可选" />
         </div>
         <div className="field">
-          <label>目标 URL</label>
+          <label>{t('目标 URL')}</label>
           <input value={url} onChange={(e) => setUrl(e.target.value)} />
         </div>
         <label className="check">
           <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />
-          置顶（防自动休眠）
+          {t('置顶（防自动休眠）')}
         </label>
         <div className="row end">
           {account && (
@@ -428,10 +435,10 @@ function AccountForm({
                 }
               }}
             >
-              删除账号
+              {t('删除账号')}
             </button>
           )}
-          <button onClick={onClose}>取消</button>
+          <button onClick={onClose}>{t('取消')}</button>
           <button
             className="gold"
             onClick={async () => {
@@ -443,7 +450,7 @@ function AccountForm({
               onSaved();
             }}
           >
-            保存
+            {t('保存')}
           </button>
         </div>
       </div>
@@ -469,20 +476,20 @@ function SettingsModal({
   return (
     <div className="modal-mask" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()} style={{ width: 500 }}>
-        <h3>设置</h3>
+        <h3>{t('设置')}</h3>
 
         <div className="field">
-          <label>后台账号自动休眠（分钟，0 = 关闭）</label>
+          <label>{t('后台账号自动休眠（分钟，0 = 关闭）')}</label>
           <input type="number" min={0} value={hibernateMin} onChange={(e) => setHibernateMin(e.target.value)} />
         </div>
 
         <div className="field">
-          <label>PIN 隐私锁（4–8 位数字，scrypt 哈希存储）</label>
+          <label>{t('PIN 隐私锁（4–8 位数字，scrypt 哈希存储）')}</label>
           <div className="row">
             <input
               type="password"
               inputMode="numeric"
-              placeholder={state.pinSet ? '输入新 PIN 可更换' : '设定 PIN'}
+              placeholder={state.pinSet ? t('输入新 PIN 可更换') : t('设定 PIN')}
               value={pin}
               onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
               style={{ flex: 1 }}
@@ -496,7 +503,7 @@ function SettingsModal({
                 showToast('PIN 已设定');
               }}
             >
-              设定 PIN
+              {t('设定 PIN')}
             </button>
           </div>
         </div>
@@ -509,7 +516,7 @@ function SettingsModal({
               void api.updateSettings({ pinEnabled: e.target.checked });
             }}
           />
-          启用 PIN 锁
+          {t('启用 PIN 锁')}
         </label>
         <label className="check">
           <input
@@ -520,11 +527,11 @@ function SettingsModal({
               void api.updateSettings({ lockOnStart: e.target.checked });
             }}
           />
-          启动时锁定
+          {t('启动时锁定')}
         </label>
 
         <div className="field" style={{ marginTop: 16 }}>
-          <label>环境备份（账号配置 + 登录分区数据，打包 zip）</label>
+          <label>{t('环境备份（账号配置 + 登录分区数据，打包 zip）')}</label>
           <div className="row">
             <button
               disabled={busy}
@@ -532,7 +539,7 @@ function SettingsModal({
                 setBusy(true);
                 try {
                   const r = await api.exportBackup();
-                  showToast(r ? '备份已导出' : '已取消');
+                  showToast(r ? t('备份已导出') : t('已取消'));
                 } catch (err) {
                   showToast(`导出失败：${String(err)}`);
                 } finally {
@@ -540,7 +547,7 @@ function SettingsModal({
                 }
               }}
             >
-              导出备份
+              {t('导出备份')}
             </button>
             <button
               disabled={busy}
@@ -548,7 +555,7 @@ function SettingsModal({
                 setBusy(true);
                 try {
                   const r = (await api.importBackup()) as { accounts: number } | null;
-                  showToast(r ? `已导入 ${r.accounts} 个账号` : '已取消');
+                  showToast(r ? `已导入 ${r.accounts} 个账号` : t('已取消'));
                 } catch (err) {
                   showToast(`导入失败：${String(err)}`);
                 } finally {
@@ -556,23 +563,32 @@ function SettingsModal({
                 }
               }}
             >
-              导入备份
+              {t('导入备份')}
             </button>
           </div>
-          <div style={{ color: 'var(--muted)', fontSize: 11 }}>备份包含登录 cookie 数据，请妥善保管，不要外发。PIN 哈希不随备份导出。</div>
+          <div style={{ color: 'var(--muted)', fontSize: 11 }}>{t('备份包含登录 cookie 数据，请妥善保管，不要外发。PIN 哈希不随备份导出。')}</div>
         </div>
 
         <div className="field">
-          <label>版本</label>
+          <label>{t('语言 / Language / 言語')}</label>
           <div className="row">
-            <span className="chip">ForgeDesk v1.0.0</span>
-            <button onClick={() => void api.openExternal('https://github.com')}>检查新版（打开 GitHub）</button>
+            <button onClick={() => setLang('zh')}>中文</button>
+            <button onClick={() => setLang('en')}>English</button>
+            <button onClick={() => setLang('ja')}>日本語</button>
           </div>
-          <div style={{ color: 'var(--muted)', fontSize: 11 }}>无自动更新：新版手动下载替换即可。</div>
+        </div>
+
+        <div className="field">
+          <label>{t('版本')}</label>
+          <div className="row">
+            <span className="chip">ForgeDesk v1.1.0</span>
+            <button onClick={() => void api.openExternal('https://github.com')}>{t('检查新版（打开 GitHub）')}</button>
+          </div>
+          <div style={{ color: 'var(--muted)', fontSize: 11 }}>{t('无自动更新：新版手动下载替换即可。')}</div>
         </div>
 
         <div className="row end">
-          <button onClick={onClose}>取消</button>
+          <button onClick={onClose}>{t('取消')}</button>
           <button
             className="gold"
             onClick={async () => {
@@ -581,7 +597,7 @@ function SettingsModal({
               showToast('设置已保存');
             }}
           >
-            保存
+            {t('保存')}
           </button>
         </div>
       </div>
