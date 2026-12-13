@@ -27,6 +27,54 @@ const ALLOWED_HOSTS = [
 ];
 const LOGIN_RE = /\/(login|signin|sign-in|auth|oauth|authorize)(\/|$|\?)/i;
 
+// 广告追踪像素/ID 同步域名：静默拦截，绝不踢到系统浏览器
+const TRACKER_HOSTS = [
+  'tapad.com',
+  'doubleclick.net',
+  'googlesyndication.com',
+  'googleadservices.com',
+  'google-analytics.com',
+  'googletagmanager.com',
+  'snapchat.com',
+  'sc-static.net',
+  'adsrvr.org',
+  'adnxs.com',
+  'criteo.com',
+  'taboola.com',
+  'outbrain.com',
+  'quantserve.com',
+  'scorecardresearch.com',
+  'demdex.net',
+  'everesttech.net',
+  'rlcdn.com',
+  'bidswitch.net',
+  'casalemedia.com',
+  'smartadserver.com',
+  'pubmatic.com',
+  'rubiconproject.com',
+  'openx.net',
+  'indexww.com',
+  'sharethrough.com',
+  'yieldmo.com',
+  'triplelift.com',
+  '33across.com',
+  'amazon-adsystem.com',
+  'connect.facebook.net',
+];
+
+export function isTrackerUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (TRACKER_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith(`.${h}`))) return true;
+    // 通用 ID 同步/像素路径特征
+    if (/^\/(idsync|pixel|px|sync|match)(\/|$)/i.test(u.pathname)) return true;
+    if (u.hostname.startsWith('pixel.') || u.hostname.startsWith('sync.') || u.hostname.startsWith('idsync.')) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function isAllowedUrl(raw: string, accountUrl?: string): boolean {
   try {
     const u = new URL(raw);
@@ -115,7 +163,9 @@ export class ViewManager {
   private wireNavigation(account: Account, entry: ViewEntry): void {
     const wc = entry.view.webContents;
     wc.setWindowOpenHandler(({ url }) => {
-      if (isAllowedUrl(url, account.url)) {
+      if (isTrackerUrl(url)) {
+        // 追踪像素弹窗：静默丢弃
+      } else if (isAllowedUrl(url, account.url)) {
         // OAuth/登录弹窗继承当前账号分区
         const popup = new BrowserWindow({
           width: 520,
@@ -136,6 +186,10 @@ export class ViewManager {
       return { action: 'deny' };
     });
     const guard = (event: Electron.Event, url: string) => {
+      if (isTrackerUrl(url)) {
+        event.preventDefault();
+        return;
+      }
       if (!isAllowedUrl(url, account.url)) {
         event.preventDefault();
         void shell.openExternal(url);

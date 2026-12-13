@@ -585,7 +585,7 @@ function SettingsModal({
         <div className="field">
           <label>{t('版本')}</label>
           <div className="row">
-            <span className="chip">ForgeDesk v1.1.1</span>
+            <span className="chip">ForgeDesk v1.1.2</span>
             <button onClick={() => void api.openExternal('https://github.com')}>{t('检查新版（打开 GitHub）')}</button>
           </div>
           <div style={{ color: 'var(--muted)', fontSize: 11 }}>{t('无自动更新：新版手动下载替换即可。')}</div>
