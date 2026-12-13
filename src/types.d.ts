@@ -31,9 +31,26 @@ export interface Cooldown {
   minutes: number;
 }
 
+export interface ControlInfo {
+  enabled: boolean;
+  port: number | null;
+  tokenPath: string;
+  userDataDir: string;
+  exeDir: string;
+  mode: string;
+  migratedFrom?: string;
+}
+
 export interface AppState {
   accounts: Account[];
-  settings: { autoHibernateMinutes: number; pinEnabled: boolean; lockOnStart: boolean };
+  settings: {
+    autoHibernateMinutes: number;
+    pinEnabled: boolean;
+    lockOnStart: boolean;
+    controlEnabled: boolean;
+    fileRoots: string[];
+  };
+  control: ControlInfo;
   cooldowns: Cooldown[];
   activeAccountId: string | null;
   split: { rightId: string | null; ratio: number };

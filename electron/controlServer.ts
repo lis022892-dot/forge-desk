@@ -1,0 +1,455 @@
+// Local control API: lets the owner's assistant operate already-logged-in
+// account pages inside ForgeDesk, plus a whitelisted local file proxy.
+//
+// Security boundaries (hard lines):
+// - Binds 127.0.0.1 only. Every /api/* request needs header X-Forge-Token
+//   matching the random token written to <userData>/control-token.txt.
+// - No arbitrary-JS endpoint: page interaction is fixed scripts only
+//   (read innerText / fill input / click selector / screenshot).
+// - Never reads cookies, never exports sessions, never automates
+//   login / QR / password / payment.
+// - File access is confined to whitelist roots (exe dir + user-added dirs),
+//   path traversal and symlink escapes are rejected, 5MB single-file cap.
+// - When the PIN lock is engaged, page/file endpoints refuse (423).
+//
+// This module has no Electron runtime dependency (structural types only),
+// so scripts/test-control-api.mjs can exercise it with fakes.
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import {
+  MAX_BODY_BYTES,
+  MAX_FILE_BYTES,
+  MAX_READ_CHARS,
+  humanDelayMs,
+  isFileSizeAllowed,
+  isPathInside,
+  portCandidates,
+  resolveWithinRoots,
+  tokenMatches,
+  truncateText,
+} from './controlLogic';
+
+export interface ControlWebContents {
+  executeJavaScript(code: string): Promise<unknown>;
+  capturePage(): Promise<{ toPNG(): Buffer; getSize(): { width: number; height: number } }>;
+  getURL(): string;
+  getTitle(): string;
+  isLoading(): boolean;
+  once(event: 'did-finish-load', listener: () => void): void;
+}
+
+export interface ControlDeps {
+  version: string;
+  exeDir: string;
+  userDataDir: string;
+  listAccounts(): { id: string; name: string; url: string; active: boolean; loggedOut: boolean; hasView: boolean }[];
+  getActiveId(): string | null;
+  /** Switch view + persist active id. Returns false for unknown account. */
+  activate(accountId: string): boolean;
+  getWebContents(accountId: string): ControlWebContents | null;
+  isLoggedOut(accountId: string): boolean;
+  isLocked(): boolean;
+  /** Extra whitelist roots from settings (exe dir is always included). */
+  fileRoots(): string[];
+}
+
+export interface ControlInfo {
+  enabled: boolean;
+  port: number | null;
+  tokenPath: string;
+  userDataDir: string;
+  exeDir: string;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export class ControlServer {
+  private server: http.Server | null = null;
+  private port: number | null = null;
+  private token = '';
+  private readonly tokenPath: string;
+
+  constructor(private deps: ControlDeps) {
+    this.tokenPath = path.join(deps.userDataDir, 'control-token.txt');
+  }
+
+  info(): ControlInfo {
+    return {
+      enabled: this.server !== null,
+      port: this.port,
+      tokenPath: this.tokenPath,
+      userDataDir: this.deps.userDataDir,
+      exeDir: this.deps.exeDir,
+    };
+  }
+
+  /** Generate a fresh token, write it to userData, bind 127.0.0.1 (port scan). */
+  async start(basePort?: number): Promise<ControlInfo> {
+    if (this.server) return this.info();
+    this.token = randomBytes(32).toString('hex');
+    fs.mkdirSync(this.deps.userDataDir, { recursive: true });
+    fs.writeFileSync(this.tokenPath, this.token + '\n', { encoding: 'utf-8', mode: 0o600 });
+    try {
+      fs.chmodSync(this.tokenPath, 0o600);
+    } catch {
+      /* Windows ACLs: best effort only */
+    }
+
+    let lastErr: unknown = null;
+    for (const port of portCandidates(basePort)) {
+      try {
+        await this.listen(port);
+        this.port = port;
+        console.log(`[ForgeDesk] control API on http://127.0.0.1:${port} (token: ${this.tokenPath})`);
+        return this.info();
+      } catch (err) {
+        lastErr = err;
+        if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE') break;
+      }
+    }
+    this.server = null;
+    this.port = null;
+    throw lastErr instanceof Error ? lastErr : new Error('control API failed to bind');
+  }
+
+  private listen(port: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const srv = http.createServer((req, res) => {
+        this.handle(req, res).catch((err) => {
+          this.send(res, 500, { ok: false, error: String(err) });
+        });
+      });
+      srv.once('error', reject);
+      srv.listen(port, '127.0.0.1', () => {
+        srv.removeListener('error', reject);
+        this.server = srv;
+        resolve();
+      });
+    });
+  }
+
+  stop(): void {
+    this.server?.close();
+    this.server = null;
+    this.port = null;
+  }
+
+  private send(res: http.ServerResponse, status: number, body: unknown): void {
+    const raw = JSON.stringify(body);
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(raw);
+  }
+
+  private readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      req.on('data', (c: Buffer) => {
+        size += c.length;
+        if (size > MAX_BODY_BYTES) {
+          reject(new Error('body too large'));
+          req.destroy();
+          return;
+        }
+        chunks.push(c);
+      });
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf-8').trim();
+        if (!raw) return resolve({});
+        try {
+          resolve(JSON.parse(raw) as Record<string, unknown>);
+        } catch {
+          reject(new Error('invalid JSON body'));
+        }
+      });
+      req.on('error', reject);
+    });
+  }
+
+  private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const route = `${req.method} ${url.pathname}`;
+
+    if (!url.pathname.startsWith('/api/')) return this.send(res, 404, { ok: false, error: 'not found' });
+    if (!tokenMatches(req.headers['x-forge-token'] as string | undefined, this.token)) {
+      return this.send(res, 401, { ok: false, error: 'invalid or missing X-Forge-Token' });
+    }
+
+    // PIN lock engaged: status only, everything else refuses.
+    if (this.deps.isLocked() && route !== 'GET /api/status') {
+      return this.send(res, 423, { ok: false, error: 'ForgeDesk is PIN-locked' });
+    }
+
+    try {
+      switch (route) {
+        case 'GET /api/status':
+          return this.send(res, 200, {
+            ok: true,
+            version: this.deps.version,
+            accounts: this.deps.listAccounts(),
+            activeId: this.deps.getActiveId(),
+            locked: this.deps.isLocked(),
+            dataDir: this.deps.userDataDir,
+            exeDir: this.deps.exeDir,
+          });
+        case 'POST /api/switch': {
+          const body = await this.readBody(req);
+          const accountId = String(body.accountId ?? '');
+          if (!this.deps.activate(accountId)) return this.send(res, 404, { ok: false, error: 'unknown accountId' });
+          return this.send(res, 200, { ok: true, activeId: this.deps.getActiveId() });
+        }
+        case 'GET /api/read':
+          return await this.handleRead(url, res);
+        case 'POST /api/type':
+          return await this.handleType(req, res);
+        case 'POST /api/click':
+          return await this.handleClick(req, res);
+        case 'GET /api/screenshot':
+          return await this.handleScreenshot(url, res);
+        case 'GET /api/files/list':
+          return this.handleFilesList(url, res);
+        case 'POST /api/files/read':
+          return await this.handleFilesRead(req, res);
+        case 'POST /api/files/write':
+          return await this.handleFilesWrite(req, res);
+        default:
+          return this.send(res, 404, { ok: false, error: `unknown route: ${route}` });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = msg === 'body too large' ? 413 : msg === 'invalid JSON body' ? 400 : 500;
+      return this.send(res, status, { ok: false, error: msg });
+    }
+  }
+
+  /** Resolve accountId -> webContents, waiting briefly for first load. */
+  private async requirePage(
+    accountId: string,
+    res: http.ServerResponse,
+  ): Promise<ControlWebContents | null> {
+    if (!accountId) {
+      this.send(res, 400, { ok: false, error: 'accountId required' });
+      return null;
+    }
+    const wc = this.deps.getWebContents(accountId);
+    if (!wc) {
+      this.send(res, 404, { ok: false, error: 'unknown accountId' });
+      return null;
+    }
+    if (wc.isLoading()) {
+      await Promise.race([new Promise<void>((r) => wc.once('did-finish-load', r)), sleep(8000)]);
+    }
+    return wc;
+  }
+
+  private async handleRead(url: URL, res: http.ServerResponse): Promise<void> {
+    const accountId = url.searchParams.get('accountId') ?? '';
+    const wc = await this.requirePage(accountId, res);
+    if (!wc) return;
+    const result = (await wc.executeJavaScript(`/*forge:read*/ (() => ({
+      text: (document.body ? document.body.innerText : '').slice(0, ${MAX_READ_CHARS}),
+      url: location.href,
+      title: document.title,
+    }))()`)) as { text: string; url: string; title: string };
+    this.send(res, 200, {
+      ok: true,
+      accountId,
+      loggedOut: this.deps.isLoggedOut(accountId),
+      url: result.url,
+      title: result.title,
+      text: truncateText(result.text ?? ''),
+    });
+  }
+
+  private async handleType(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const body = await this.readBody(req);
+    const accountId = String(body.accountId ?? '');
+    const text = typeof body.text === 'string' ? body.text : '';
+    const submit = body.submit === true;
+    if (!text) return this.send(res, 400, { ok: false, error: 'text required' });
+    const wc = await this.requirePage(accountId, res);
+    if (!wc) return;
+
+    await sleep(humanDelayMs()); // human pace before typing
+    const literal = JSON.stringify(text);
+    const result = (await wc.executeJavaScript(`/*forge:type*/ (() => {
+      const visible = (el) => {
+        const r = el.getBoundingClientRect();
+        const s = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && !el.disabled && !el.readOnly;
+      };
+      const candidates = [...document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]')].filter(visible);
+      const el = candidates[candidates.length - 1];
+      if (!el) return { filled: false, submitted: false, method: null };
+      el.focus();
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(el, ${literal}); else el.value = ${literal};
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      } else {
+        document.execCommand('selectAll', false, null);
+        document.execCommand('insertText', false, ${literal});
+      }
+      let submitted = false, method = null;
+      if (${submit ? 'true' : 'false'}) {
+        const btns = [...document.querySelectorAll('button, [role="button"]')].filter(visible);
+        const send = btns.find((b) => /send|发送|提交|submit/i.test(
+          (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '').trim().slice(0, 20)));
+        if (send) { send.click(); submitted = true; method = 'button'; }
+        else {
+          for (const type of ['keydown', 'keypress', 'keyup']) {
+            el.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+          }
+          submitted = true; method = 'enter';
+        }
+      }
+      return { filled: true, submitted, method };
+    })()`)) as { filled: boolean; submitted: boolean; method: string | null };
+    if (!result.filled) return this.send(res, 409, { ok: false, error: 'no visible input found on page', ...result });
+    this.send(res, 200, { ok: true, accountId, ...result });
+  }
+
+  private async handleClick(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const body = await this.readBody(req);
+    const accountId = String(body.accountId ?? '');
+    const selector = typeof body.selector === 'string' ? body.selector : '';
+    if (!selector || selector.length > 500) return this.send(res, 400, { ok: false, error: 'selector required (max 500 chars)' });
+    const wc = await this.requirePage(accountId, res);
+    if (!wc) return;
+    await sleep(humanDelayMs());
+    let clicked: boolean;
+    try {
+      clicked = (await wc.executeJavaScript(`/*forge:click*/ (() => {
+        let el;
+        try { el = document.querySelector(${JSON.stringify(selector)}); } catch { return 'invalid'; }
+        if (!el) return false;
+        el.scrollIntoView({ block: 'center' });
+        el.click();
+        return true;
+      })()`)) as boolean;
+    } catch {
+      return this.send(res, 400, { ok: false, error: 'invalid selector' });
+    }
+    if ((clicked as unknown) === 'invalid') return this.send(res, 400, { ok: false, error: 'invalid selector' });
+    this.send(res, 200, { ok: true, accountId, clicked: clicked === true });
+  }
+
+  private async handleScreenshot(url: URL, res: http.ServerResponse): Promise<void> {
+    const accountId = url.searchParams.get('accountId') ?? '';
+    const wc = await this.requirePage(accountId, res);
+    if (!wc) return;
+    const image = await wc.capturePage();
+    const size = image.getSize();
+    if (size.width === 0 || size.height === 0) {
+      return this.send(res, 409, { ok: false, error: 'view has no size (background/hidden view); switch to it first' });
+    }
+    this.send(res, 200, {
+      ok: true,
+      accountId,
+      mime: 'image/png',
+      width: size.width,
+      height: size.height,
+      data: image.toPNG().toString('base64'),
+    });
+  }
+
+  // ---- whitelisted file proxy ----
+
+  private roots(): string[] {
+    const extra = this.deps.fileRoots().filter((r) => typeof r === 'string' && r.trim());
+    return [this.deps.exeDir, ...extra];
+  }
+
+  /**
+   * Resolve + whitelist-check a requested path, also defeating symlink
+   * escapes: the realpath of the target (or its nearest existing parent,
+   * for writes to new files) must still be inside a root.
+   */
+  private resolveAllowed(requested: string): string | null {
+    const roots = this.roots();
+    const abs = resolveWithinRoots(requested, roots);
+    if (!abs) return null;
+    let probe = abs;
+    while (!fs.existsSync(probe)) {
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    try {
+      const real = fs.realpathSync(probe);
+      const suffix = path.relative(probe, abs);
+      const realTarget = suffix ? path.join(real, suffix) : real;
+      if (!roots.some((r) => isPathInside(r, realTarget))) return null;
+    } catch {
+      return null;
+    }
+    return abs;
+  }
+
+  private handleFilesList(url: URL, res: http.ServerResponse): void {
+    const dirParam = url.searchParams.get('dir') ?? this.deps.exeDir;
+    const dir = this.resolveAllowed(dirParam);
+    if (!dir) return this.send(res, 403, { ok: false, error: 'directory outside whitelist roots', roots: this.roots() });
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      return this.send(res, 404, { ok: false, error: `cannot list: ${String(err)}` });
+    }
+    const list = entries.slice(0, 1000).map((e) => {
+      const full = path.join(dir, e.name);
+      let size: number | null = null;
+      let mtime: number | null = null;
+      try {
+        const st = fs.statSync(full);
+        size = e.isFile() ? st.size : null;
+        mtime = st.mtimeMs;
+      } catch {
+        /* broken symlink etc. */
+      }
+      return { name: e.name, path: full, isDirectory: e.isDirectory(), size, mtime };
+    });
+    this.send(res, 200, { ok: true, dir, roots: this.roots(), entries: list, truncated: entries.length > 1000 });
+  }
+
+  private async handleFilesRead(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const body = await this.readBody(req);
+    const requested = String(body.path ?? '');
+    const abs = this.resolveAllowed(requested);
+    if (!abs) return this.send(res, 403, { ok: false, error: 'path outside whitelist roots', roots: this.roots() });
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(abs);
+    } catch {
+      return this.send(res, 404, { ok: false, error: 'file not found' });
+    }
+    if (!st.isFile()) return this.send(res, 400, { ok: false, error: 'not a file' });
+    if (!isFileSizeAllowed(st.size)) {
+      return this.send(res, 413, { ok: false, error: `file exceeds ${MAX_FILE_BYTES} bytes`, size: st.size });
+    }
+    const content = fs.readFileSync(abs, 'utf-8');
+    this.send(res, 200, { ok: true, path: abs, size: st.size, content });
+  }
+
+  private async handleFilesWrite(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const body = await this.readBody(req);
+    const requested = String(body.path ?? '');
+    const content = typeof body.content === 'string' ? body.content : null;
+    if (content === null) return this.send(res, 400, { ok: false, error: 'content (string) required' });
+    const bytes = Buffer.byteLength(content, 'utf-8');
+    if (!isFileSizeAllowed(bytes)) {
+      return this.send(res, 413, { ok: false, error: `content exceeds ${MAX_FILE_BYTES} bytes`, size: bytes });
+    }
+    const abs = this.resolveAllowed(requested);
+    if (!abs) return this.send(res, 403, { ok: false, error: 'path outside whitelist roots', roots: this.roots() });
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    const tmp = `${abs}.forge-tmp-${process.pid}`;
+    fs.writeFileSync(tmp, content, 'utf-8');
+    fs.renameSync(tmp, abs);
+    this.send(res, 200, { ok: true, path: abs, size: bytes });
+  }
+}

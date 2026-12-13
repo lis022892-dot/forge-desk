@@ -11,6 +11,8 @@ export interface AppSettings {
   autoHibernateMinutes: number; // 0 = 关闭
   pinEnabled: boolean;
   lockOnStart: boolean;
+  controlEnabled: boolean; // 本地控制接口（127.0.0.1 + token），默认开
+  fileRoots: string[]; // 文件代理白名单附加目录（exe 目录始终在白名单内）
 }
 
 export interface Cooldown {

@@ -17,8 +17,16 @@ const api = {
   setOverlay: (open: boolean) => ipcRenderer.invoke('view:overlay', open),
   setCooldown: (id: string, minutes: number) => ipcRenderer.invoke('cooldown:set', id, minutes),
   clearCooldown: (id: string) => ipcRenderer.invoke('cooldown:clear', id),
-  updateSettings: (patch: Partial<{ autoHibernateMinutes: number; pinEnabled: boolean; lockOnStart: boolean }>) =>
-    ipcRenderer.invoke('settings:update', patch),
+  updateSettings: (
+    patch: Partial<{
+      autoHibernateMinutes: number;
+      pinEnabled: boolean;
+      lockOnStart: boolean;
+      controlEnabled: boolean;
+      fileRoots: string[];
+    }>,
+  ) => ipcRenderer.invoke('settings:update', patch),
+  pickControlRoot: () => ipcRenderer.invoke('control:pickRoot'),
   setPin: (pin: string) => ipcRenderer.invoke('pin:set', pin),
   verifyPin: (pin: string) => ipcRenderer.invoke('pin:verify', pin),
   lock: () => ipcRenderer.invoke('pin:lock'),

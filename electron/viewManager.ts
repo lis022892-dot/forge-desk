@@ -132,6 +132,46 @@ export class ViewManager {
     return this.activeId;
   }
 
+  // ---- 本地控制接口暴露面（行为与 UI 操作一致，不新增自动化登录） ----
+
+  hasAccount(accountId: string): boolean {
+    return this.accounts.has(accountId);
+  }
+
+  listAccountStates(): { id: string; name: string; url: string; active: boolean; loggedOut: boolean; hasView: boolean }[] {
+    return [...this.accounts.values()].map((a) => ({
+      id: a.id,
+      name: a.name,
+      url: a.url,
+      active: a.id === this.activeId,
+      loggedOut: this.entries.get(a.id)?.loggedOut ?? false,
+      hasView: this.entries.has(a.id),
+    }));
+  }
+
+  /** 切换到该账号视图；账号不存在返回 false。 */
+  switchTo(accountId: string): boolean {
+    if (!this.accounts.has(accountId)) return false;
+    this.activate(accountId);
+    return true;
+  }
+
+  isLoggedOut(accountId: string): boolean {
+    return this.entries.get(accountId)?.loggedOut ?? false;
+  }
+
+  /**
+   * 取账号页面的 webContents；视图不存在则先创建（加载账号 URL，
+   * 但不自动登录——登录永远是用户本人的事）。账号不存在返回 null。
+   */
+  getWebContents(accountId: string): Electron.WebContents | null {
+    const account = this.accounts.get(accountId);
+    if (!account) return null;
+    const entry = this.ensureView(account);
+    entry.lastActiveAt = Date.now();
+    return entry.view.webContents;
+  }
+
   private ensureView(account: Account): ViewEntry {
     const existing = this.entries.get(account.id);
     if (existing) return existing;

@@ -573,6 +573,70 @@ function SettingsModal({
           <div style={{ color: 'var(--muted)', fontSize: 11 }}>{t('备份包含登录 cookie 数据，请妥善保管，不要外发。PIN 哈希不随备份导出。')}</div>
         </div>
 
+        <div className="field" style={{ marginTop: 16 }}>
+          <label>{t('本地控制接口（仅 127.0.0.1 + token，让助手操作已登录账号）')}</label>
+          <label className="check" style={{ marginBottom: 8 }}>
+            <input
+              type="checkbox"
+              checked={state.settings.controlEnabled !== false}
+              onChange={(e) => void api.updateSettings({ controlEnabled: e.target.checked })}
+            />
+            {t('启用控制接口')}
+          </label>
+          <div style={{ color: 'var(--muted)', fontSize: 11, lineHeight: 1.8, wordBreak: 'break-all' }}>
+            {state.control?.enabled
+              ? `${t('运行中')} · http://127.0.0.1:${state.control.port}`
+              : t('未运行')}
+            <br />
+            Token: {state.control?.tokenPath}
+            <br />
+            {t('数据目录')}: {state.control?.userDataDir}
+            {state.control?.migratedFrom ? (
+              <>
+                <br />
+                {t('已从旧目录迁移，旧目录保留未删，确认无误后可手动删除')}: {state.control.migratedFrom}
+              </>
+            ) : null}
+          </div>
+          <label style={{ marginTop: 8 }}>{t('文件代理白名单目录（助手只能读写这些目录）')}</label>
+          <div style={{ fontSize: 12, lineHeight: 1.9, wordBreak: 'break-all' }}>
+            <div>
+              {state.control?.exeDir} <span className="chip">{t('程序目录 · 默认')}</span>
+            </div>
+            {(state.settings.fileRoots ?? []).map((root) => (
+              <div key={root} className="row" style={{ alignItems: 'center' }}>
+                <span style={{ flex: 1 }}>{root}</span>
+                <button
+                  className="icon"
+                  title={t('移除')}
+                  onClick={() =>
+                    void api.updateSettings({
+                      fileRoots: (state.settings.fileRoots ?? []).filter((r) => r !== root),
+                    })
+                  }
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="row">
+            <button
+              onClick={async () => {
+                const picked = (await api.pickControlRoot()) as string | null;
+                if (!picked) return;
+                const roots = state.settings.fileRoots ?? [];
+                if (!roots.includes(picked)) void api.updateSettings({ fileRoots: [...roots, picked] });
+              }}
+            >
+              {t('添加白名单目录')}
+            </button>
+          </div>
+          <div style={{ color: 'var(--muted)', fontSize: 11 }}>
+            {t('登录、扫码、密码、付款永远由你本人操作，接口不提供这些能力。')}
+          </div>
+        </div>
+
         <div className="field">
           <label>{t('语言 / Language / 言語')}</label>
           <div className="row">
@@ -585,7 +649,7 @@ function SettingsModal({
         <div className="field">
           <label>{t('版本')}</label>
           <div className="row">
-            <span className="chip">ForgeDesk v1.1.2</span>
+            <span className="chip">ForgeDesk v1.2.0</span>
             <button onClick={() => void api.openExternal('https://github.com')}>{t('检查新版（打开 GitHub）')}</button>
           </div>
           <div style={{ color: 'var(--muted)', fontSize: 11 }}>{t('无自动更新：新版手动下载替换即可。')}</div>

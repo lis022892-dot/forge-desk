@@ -5,13 +5,65 @@ import { ViewManager } from './viewManager';
 import { exportBackup, importBackup } from './backup';
 import { parseSkillBundle } from './skillBundle';
 import { hashPin, verifyPin } from './pin';
+import { setupUserData, type DataDirInfo } from './paths';
+import { ControlServer, type ControlInfo } from './controlServer';
 import type { Account } from './types';
 import { DEFAULT_URL } from './types';
+
+// 便携数据目录：必须在 app ready / 任何 session 访问之前决定 userData
+const dataDir: DataDirInfo = setupUserData();
+console.log(`[ForgeDesk] data dir mode=${dataDir.mode} userData=${dataDir.userDataDir} exeDir=${dataDir.exeDir}${dataDir.note ? ` (${dataDir.note})` : ''}`);
 
 let win: BrowserWindow | null = null;
 let store: Store;
 let views: ViewManager;
 let locked = false;
+let control: ControlServer | null = null;
+
+function controlInfo(): ControlInfo & { mode: string; migratedFrom?: string } {
+  const base: ControlInfo = control
+    ? control.info()
+    : {
+        enabled: false,
+        port: null,
+        tokenPath: path.join(dataDir.userDataDir, 'control-token.txt'),
+        userDataDir: dataDir.userDataDir,
+        exeDir: dataDir.exeDir,
+      };
+  return { ...base, mode: dataDir.mode, migratedFrom: dataDir.migratedFrom };
+}
+
+async function syncControlServer(): Promise<void> {
+  const enabled = store.get().settings.controlEnabled !== false;
+  if (enabled && !control) {
+    control = new ControlServer({
+      version: app.getVersion(),
+      exeDir: dataDir.exeDir,
+      userDataDir: dataDir.userDataDir,
+      listAccounts: () => views.listAccountStates(),
+      getActiveId: () => views.getActiveId(),
+      activate: (id) => {
+        if (!views.hasAccount(id)) return false;
+        activateAccount(id);
+        return true;
+      },
+      getWebContents: (id) => views.getWebContents(id),
+      isLoggedOut: (id) => views.isLoggedOut(id),
+      isLocked: () => locked,
+      fileRoots: () => store.get().settings.fileRoots ?? [],
+    });
+    try {
+      await control.start();
+    } catch (err) {
+      console.error('[ForgeDesk] control API failed to start:', err);
+      control = null;
+    }
+  } else if (!enabled && control) {
+    control.stop();
+    control = null;
+  }
+  pushState();
+}
 
 function pushState(): void {
   if (!win || win.isDestroyed()) return;
@@ -25,6 +77,7 @@ function pushState(): void {
     runtime: views.runtimeStates(),
     locked,
     pinSet: Boolean(data.pinHash),
+    control: controlInfo(),
   });
 }
 
@@ -152,6 +205,7 @@ function registerIpc(): void {
       runtime: views.runtimeStates(),
       locked,
       pinSet: Boolean(data.pinHash),
+      control: controlInfo(),
     };
   });
 
@@ -227,9 +281,32 @@ function registerIpc(): void {
     pushState();
   });
 
-  ipcMain.handle('settings:update', (_e, patch: Partial<{ autoHibernateMinutes: number; pinEnabled: boolean; lockOnStart: boolean }>) => {
-    store.update((d) => Object.assign(d.settings, patch));
-    pushState();
+  ipcMain.handle(
+    'settings:update',
+    (
+      _e,
+      patch: Partial<{
+        autoHibernateMinutes: number;
+        pinEnabled: boolean;
+        lockOnStart: boolean;
+        controlEnabled: boolean;
+        fileRoots: string[];
+      }>,
+    ) => {
+      store.update((d) => Object.assign(d.settings, patch));
+      void syncControlServer();
+      pushState();
+    },
+  );
+
+  ipcMain.handle('control:pickRoot', async () => {
+    if (!win) return null;
+    const result = await dialog.showOpenDialog(win, {
+      title: '选择文件代理白名单目录',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return result.filePaths[0];
   });
 
   ipcMain.handle('pin:set', (_e, pin: string) => {
@@ -279,7 +356,8 @@ function registerIpc(): void {
     const keepPin = store.get().pinHash;
     store.update((d) => {
       d.accounts = data.accounts;
-      d.settings = data.settings;
+      // 旧备份可能没有新字段，补默认值
+      d.settings = { controlEnabled: true, fileRoots: [], ...(data.settings as Partial<typeof data.settings>) } as typeof data.settings;
       d.cooldowns = data.cooldowns ?? [];
       d.activeAccountId = data.activeAccountId;
       d.split = data.split;
@@ -316,6 +394,7 @@ app.whenReady().then(() => {
   store = new Store();
   registerIpc();
   createWindow();
+  void syncControlServer();
   setInterval(checkCooldowns, 15_000);
   setInterval(() => views.autoHibernate(store.get().settings.autoHibernateMinutes), 60_000);
   setInterval(pushState, 10_000); // 内存读数刷新
@@ -326,4 +405,9 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('before-quit', () => {
+  control?.stop();
+  control = null;
 });

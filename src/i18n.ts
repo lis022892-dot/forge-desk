@@ -115,6 +115,28 @@ const DICT: Record<string, { en: string; ja: string }> = {
   '无自动更新：新版手动下载替换即可。': { en: 'No auto-update: download new versions manually.', ja: '自動更新なし：新版は手動ダウンロード。' },
   '设置已保存': { en: 'Settings saved', ja: '設定を保存しました' },
   '语言 / Language / 言語': { en: '语言 / Language / 言語', ja: '语言 / Language / 言語' },
+  '本地控制接口（仅 127.0.0.1 + token，让助手操作已登录账号）': {
+    en: 'Local control API (127.0.0.1 + token only; lets your assistant operate logged-in accounts)',
+    ja: 'ローカル制御API（127.0.0.1 + トークンのみ。ログイン済みアカウントを操作）',
+  },
+  '启用控制接口': { en: 'Enable control API', ja: '制御APIを有効化' },
+  '未运行': { en: 'Not running', ja: '停止中' },
+  '数据目录': { en: 'Data directory', ja: 'データフォルダ' },
+  '已从旧目录迁移，旧目录保留未删，确认无误后可手动删除': {
+    en: 'Migrated from the old directory (kept, not deleted — remove it manually after verifying)',
+    ja: '旧フォルダから移行済み（旧フォルダは保持。確認後に手動削除可）',
+  },
+  '文件代理白名单目录（助手只能读写这些目录）': {
+    en: 'File-proxy whitelist directories (assistant can only read/write these)',
+    ja: 'ファイル代理ホワイトリスト（このフォルダのみ読み書き可）',
+  },
+  '程序目录 · 默认': { en: 'App directory · default', ja: 'アプリフォルダ · 既定' },
+  '移除': { en: 'Remove', ja: '削除' },
+  '添加白名单目录': { en: 'Add whitelist directory', ja: 'ホワイトリストに追加' },
+  '登录、扫码、密码、付款永远由你本人操作，接口不提供这些能力。': {
+    en: 'Login, QR scan, password and payment are always yours — the API provides none of them.',
+    ja: 'ログイン・QR・パスワード・支払いは常に本人操作。APIにはその機能はありません。',
+  },
 };
 
 let current: Lang = getLang();

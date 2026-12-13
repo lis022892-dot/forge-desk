@@ -8,7 +8,7 @@ const FILE = 'forge-desk-store.json';
 function defaults(): StoreData {
   return {
     accounts: [],
-    settings: { autoHibernateMinutes: 30, pinEnabled: false, lockOnStart: false },
+    settings: { autoHibernateMinutes: 30, pinEnabled: false, lockOnStart: false, controlEnabled: true, fileRoots: [] },
     cooldowns: [],
     pinHash: null,
     activeAccountId: null,
