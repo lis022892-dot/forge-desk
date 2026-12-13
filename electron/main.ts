@@ -7,6 +7,9 @@ import { parseSkillBundle } from './skillBundle';
 import { hashPin, verifyPin } from './pin';
 import { setupUserData, type DataDirInfo } from './paths';
 import { ControlServer, type ControlInfo } from './controlServer';
+import { deriveBackends } from './backendRegistry';
+import { JobStore } from './jobStore';
+import { EventLog } from './eventLog';
 import type { Account } from './types';
 import { DEFAULT_URL } from './types';
 
@@ -23,6 +26,9 @@ let store: Store;
 let views: ViewManager;
 let locked = false;
 let control: ControlServer | null = null;
+// 工单/事件台账实例（userData 目录，跨控制接口开关复用；不进 pushState）
+let jobStore: JobStore | null = null;
+let eventLog: EventLog | null = null;
 
 function controlInfo(): ControlInfo & { mode: string; migratedFrom?: string } {
   const base: ControlInfo = control
@@ -40,6 +46,8 @@ function controlInfo(): ControlInfo & { mode: string; migratedFrom?: string } {
 async function syncControlServer(): Promise<void> {
   const enabled = store.get().settings.controlEnabled !== false;
   if (enabled && !control) {
+    jobStore ??= JobStore.inDir(dataDir.userDataDir);
+    eventLog ??= EventLog.inDir(dataDir.userDataDir);
     control = new ControlServer({
       version: app.getVersion(),
       exeDir: dataDir.exeDir,
@@ -55,6 +63,18 @@ async function syncControlServer(): Promise<void> {
       isLoggedOut: (id) => views.isLoggedOut(id),
       isLocked: () => locked,
       fileRoots: () => store.get().settings.fileRoots ?? [],
+      listBackends: () =>
+        deriveBackends({
+          accounts: store.get().accounts,
+          states: views.listAccountStates(),
+          runtimes: views.runtimeStates(),
+          cooldowns: store.get().cooldowns,
+          activeId: views.getActiveId(),
+          locked,
+          fileRoots: [dataDir.exeDir, ...(store.get().settings.fileRoots ?? [])],
+        }),
+      jobs: jobStore,
+      events: eventLog,
     });
     try {
       await control.start();

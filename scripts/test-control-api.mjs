@@ -21,6 +21,9 @@ if (!fs.existsSync(logicPath) || !fs.existsSync(serverPath)) {
 const require = createRequire(import.meta.url);
 const logic = require(logicPath);
 const { ControlServer } = require(serverPath);
+const { JobStore } = require(path.join(root, 'dist-electron', 'jobStore.js'));
+const { EventLog } = require(path.join(root, 'dist-electron', 'eventLog.js'));
+const { deriveBackends } = require(path.join(root, 'dist-electron', 'backendRegistry.js'));
 
 let passed = 0;
 function check(name, fn) {
@@ -125,6 +128,18 @@ const server = new ControlServer({
   isLoggedOut: (id) => accounts.find((a) => a.id === id)?.loggedOut ?? false,
   isLocked: () => locked,
   fileRoots: () => [extraRoot],
+  listBackends: () =>
+    deriveBackends({
+      accounts: accounts.map((a) => ({ ...a, note: '', pinned: false, createdAt: 1 })),
+      states: accounts.map((a) => ({ ...a, active: a.id === activeId })),
+      runtimes: [],
+      cooldowns: [],
+      activeId,
+      locked,
+      fileRoots: [exeDir, extraRoot],
+    }),
+  jobs: JobStore.inDir(userDataDir),
+  events: EventLog.inDir(userDataDir),
 });
 
 const info = await server.start();
@@ -224,6 +239,94 @@ await acheck('PIN locked -> 423 except status', async () => {
   locked = false;
 });
 await acheck('unknown route -> 404', async () => assert.equal((await call('GET', '/api/eval')).status, 404));
+
+// ---------- backends / jobs / events (phase-1 ledger) ----------
+console.log('backends/jobs/events');
+await acheck('GET /api/backends descriptor + sandbox hard lines', async () => {
+  const r = await call('GET', '/api/backends');
+  assert.equal(r.status, 200);
+  assert.equal(r.json.backends.length, 2);
+  const b = r.json.backends[0];
+  assert.equal(b.provider, 'muse');
+  assert.equal(b.sandbox.partition, 'persist:forge-acct-a1');
+  assert.deepEqual(b.sandbox.allowedHosts, ['muse.ai']);
+  assert.equal(b.sandbox.shell, false);
+  assert.equal(b.sandbox.evalJs, false);
+});
+let jobId = null;
+await acheck('POST /api/jobs creates queued job (201), prompt not echoed in events', async () => {
+  const r = await call('POST', '/api/jobs', {
+    idempotencyKey: 'api-1', prompt: '绝密任务正文', backendId: 'a1', title: '测试单',
+  });
+  assert.equal(r.status, 201);
+  assert.equal(r.json.duplicate, false);
+  assert.equal(r.json.job.status, 'queued');
+  jobId = r.json.job.id;
+});
+await acheck('duplicate idempotencyKey -> 200 original job', async () => {
+  const r = await call('POST', '/api/jobs', { idempotencyKey: 'api-1', prompt: '重试正文' });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.duplicate, true);
+  assert.equal(r.json.job.id, jobId);
+  assert.equal(r.json.job.prompt, '绝密任务正文');
+});
+await acheck('POST /api/jobs missing prompt -> 400', async () =>
+  assert.equal((await call('POST', '/api/jobs', { idempotencyKey: 'api-x' })).status, 400));
+await acheck('claim lease: other worker 409, same worker running, complete done', async () => {
+  const c1 = await call('POST', `/api/jobs/${jobId}/claim`, { workerId: 'w1' });
+  assert.equal(c1.json.job.status, 'claimed');
+  assert.equal((await call('POST', `/api/jobs/${jobId}/claim`, { workerId: 'w2' })).status, 409);
+  const c2 = await call('POST', `/api/jobs/${jobId}/claim`, { workerId: 'w1' });
+  assert.equal(c2.json.job.status, 'running');
+  const done = await call('POST', `/api/jobs/${jobId}/complete`, { workerId: 'w1', result: '完成' });
+  assert.equal(done.json.job.status, 'done');
+  assert.equal((await call('POST', `/api/jobs/${jobId}/cancel`, {})).status, 409);
+});
+await acheck('needs_approval job: claim without approve 409, with approve ok, cancel ok', async () => {
+  const r = await call('POST', '/api/jobs', { idempotencyKey: 'api-2', prompt: '要审批', requiresApproval: true });
+  assert.equal(r.json.job.status, 'needs_approval');
+  const id2 = r.json.job.id;
+  assert.equal((await call('POST', `/api/jobs/${id2}/claim`, { workerId: 'w1' })).status, 409);
+  assert.equal((await call('POST', `/api/jobs/${id2}/claim`, { workerId: 'w1', approve: true })).status, 200);
+  assert.equal((await call('POST', `/api/jobs/${id2}/fail`, { workerId: 'w1', error: '不行' })).json.job.status, 'failed');
+});
+await acheck('GET /api/jobs filter by status', async () => {
+  const r = await call('GET', '/api/jobs?status=done');
+  assert.ok(r.json.jobs.length >= 1);
+  assert.ok(r.json.jobs.every((j) => j.status === 'done'));
+});
+await acheck('unknown job -> 404, unknown route still 404', async () => {
+  assert.equal((await call('POST', '/api/jobs/nope/claim', { workerId: 'w1' })).status, 404);
+  assert.equal((await call('GET', '/api/jobs/nope')).status, 404);
+  assert.equal((await call('POST', '/api/eval', { code: '1+1' })).status, 404);
+});
+await acheck('GET /api/events incremental + sanitized (no prompt/token)', async () => {
+  const r = await call('GET', '/api/events?since=0&limit=1000');
+  assert.equal(r.status, 200);
+  assert.ok(r.json.events.length > 0);
+  assert.ok(r.json.lastSeq >= r.json.events.length);
+  const raw = JSON.stringify(r.json.events);
+  assert.ok(!raw.includes('绝密任务正文'), 'prompt must not be in events');
+  assert.ok(!raw.includes(token), 'token must not be in events');
+  assert.ok(r.json.events.some((e) => e.route === 'POST /api/jobs' && e.jobId === jobId && e.length > 0));
+  const inc = await call('GET', `/api/events?since=${r.json.lastSeq}`);
+  assert.deepEqual(inc.json.events, []);
+});
+await acheck('PIN locked -> backends/jobs/events 423, status still 200', async () => {
+  locked = true;
+  assert.equal((await call('GET', '/api/backends')).status, 423);
+  assert.equal((await call('GET', '/api/jobs')).status, 423);
+  assert.equal((await call('POST', '/api/jobs', { idempotencyKey: 'locked', prompt: 'x' })).status, 423);
+  assert.equal((await call('GET', '/api/events')).status, 423);
+  assert.equal((await call('GET', '/api/status')).status, 200);
+  locked = false;
+});
+await acheck('jobs persisted to forge-desk-jobs.json in userData', async () => {
+  const file = path.join(userDataDir, 'forge-desk-jobs.json');
+  assert.ok(fs.existsSync(file));
+  assert.ok(fs.readFileSync(file, 'utf-8').includes('api-1'));
+  assert.ok(fs.existsSync(path.join(userDataDir, 'forge-desk-events.jsonl')));
+});
 
 server.stop();
 fs.rmSync(tmp, { recursive: true, force: true });

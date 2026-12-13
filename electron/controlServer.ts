@@ -11,6 +11,8 @@
 // - File access is confined to whitelist roots (exe dir + user-added dirs),
 //   path traversal and symlink escapes are rejected, 5MB single-file cap.
 // - When the PIN lock is engaged, page/file endpoints refuse (423).
+// - Backend registry / job queue / event log are ledger-only in phase 1:
+//   enqueueing a job never executes anything by itself.
 //
 // This module has no Electron runtime dependency (structural types only),
 // so scripts/test-control-api.mjs can exercise it with fakes.
@@ -30,6 +32,8 @@ import {
   tokenMatches,
   truncateText,
 } from './controlLogic';
+import { QueueError, type ClaimOptions, type JobListFilter } from './queueLogic';
+import type { BackendDescriptor, ForgeEvent, ForgeEventInput, Job, JobEnqueueInput } from './types';
 
 export interface ControlWebContents {
   executeJavaScript(code: string): Promise<unknown>;
@@ -38,6 +42,22 @@ export interface ControlWebContents {
   getTitle(): string;
   isLoading(): boolean;
   once(event: 'did-finish-load', listener: () => void): void;
+}
+
+/** 工单台账（一期纯台账，不自动执行）。可选：老 fake 不提供也不破。 */
+export interface ControlJobs {
+  enqueue(input: JobEnqueueInput): { job: Job; duplicate: boolean };
+  list(filter?: JobListFilter): Job[];
+  claim(id: string, opts: ClaimOptions): Job;
+  complete(id: string, opts: { workerId?: string; result?: string }): Job;
+  fail(id: string, opts: { workerId?: string; error?: string }): Job;
+  cancel(id: string): Job;
+}
+
+/** 事件日志（脱敏）。可选：老 fake 不提供也不破。 */
+export interface ControlEvents {
+  append(input: ForgeEventInput): ForgeEvent;
+  read(since?: number, limit?: number): { events: ForgeEvent[]; lastSeq: number };
 }
 
 export interface ControlDeps {
@@ -53,6 +73,10 @@ export interface ControlDeps {
   isLocked(): boolean;
   /** Extra whitelist roots from settings (exe dir is always included). */
   fileRoots(): string[];
+  /** Backend registry snapshot (optional; absent -> GET /api/backends 501). */
+  listBackends?: () => BackendDescriptor[];
+  jobs?: ControlJobs;
+  events?: ControlEvents;
 }
 
 export interface ControlInfo {
@@ -65,8 +89,18 @@ export interface ControlInfo {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+interface EventMeta {
+  route: string;
+  method: string;
+  backendId?: string;
+  jobId?: string;
+  length?: number;
+  count?: number;
+}
+
 export class ControlServer {
   private server: http.Server | null = null;
+  private eventMeta = new WeakMap<http.ServerResponse, EventMeta>();
   private port: number | null = null;
   private token = '';
   private readonly tokenPath: string;
@@ -136,10 +170,37 @@ export class ControlServer {
     this.port = null;
   }
 
+  /** 给本次响应补脱敏事件元数据（只记 id/长度，绝不记正文）。 */
+  private markEvent(res: http.ServerResponse, patch: Partial<EventMeta>): void {
+    const meta = this.eventMeta.get(res);
+    if (meta) Object.assign(meta, patch);
+  }
+
   private send(res: http.ServerResponse, status: number, body: unknown): void {
     const raw = JSON.stringify(body);
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(raw);
+    // handler 成功/拒绝埋点（脱敏）。status/events 的成功响应不记：
+    // 前者常被轮询、后者会自我引用，避免日志被刷爆。
+    const meta = this.eventMeta.get(res);
+    this.eventMeta.delete(res);
+    if (!meta || !this.deps.events) return;
+    if (status < 400 && (meta.route === 'GET /api/status' || meta.route === 'GET /api/events')) return;
+    try {
+      this.deps.events.append({
+        type: status < 400 ? 'control.ok' : status < 500 ? 'control.rejected' : 'control.error',
+        route: meta.route,
+        method: meta.method,
+        status,
+        outcome: status < 400 ? 'ok' : status < 500 ? 'rejected' : 'error',
+        backendId: meta.backendId,
+        jobId: meta.jobId,
+        length: meta.length,
+        count: meta.count,
+      });
+    } catch {
+      /* 事件日志写失败绝不影响 API 响应 */
+    }
   }
 
   private readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
@@ -171,6 +232,7 @@ export class ControlServer {
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const route = `${req.method} ${url.pathname}`;
+    this.eventMeta.set(res, { route, method: req.method ?? '' });
 
     if (!url.pathname.startsWith('/api/')) return this.send(res, 404, { ok: false, error: 'not found' });
     if (!tokenMatches(req.headers['x-forge-token'] as string | undefined, this.token)) {
@@ -197,6 +259,7 @@ export class ControlServer {
         case 'POST /api/switch': {
           const body = await this.readBody(req);
           const accountId = String(body.accountId ?? '');
+          this.markEvent(res, { backendId: accountId || undefined });
           if (!this.deps.activate(accountId)) return this.send(res, 404, { ok: false, error: 'unknown accountId' });
           return this.send(res, 200, { ok: true, activeId: this.deps.getActiveId() });
         }
@@ -214,12 +277,26 @@ export class ControlServer {
           return await this.handleFilesRead(req, res);
         case 'POST /api/files/write':
           return await this.handleFilesWrite(req, res);
-        default:
+        case 'GET /api/backends':
+          return this.handleBackends(res);
+        case 'POST /api/jobs':
+          return await this.handleJobsCreate(req, res);
+        case 'GET /api/jobs':
+          return this.handleJobsList(url, res);
+        case 'GET /api/events':
+          return this.handleEvents(url, res);
+        default: {
+          const jobAction = url.pathname.match(/^\/api\/jobs\/([^/]+)\/(claim|complete|fail|cancel)$/);
+          if (req.method === 'POST' && jobAction) {
+            return await this.handleJobAction(req, res, decodeURIComponent(jobAction[1]), jobAction[2]);
+          }
           return this.send(res, 404, { ok: false, error: `unknown route: ${route}` });
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const status = msg === 'body too large' ? 413 : msg === 'invalid JSON body' ? 400 : 500;
+      const status =
+        err instanceof QueueError ? err.status : msg === 'body too large' ? 413 : msg === 'invalid JSON body' ? 400 : 500;
       return this.send(res, status, { ok: false, error: msg });
     }
   }
@@ -246,6 +323,7 @@ export class ControlServer {
 
   private async handleRead(url: URL, res: http.ServerResponse): Promise<void> {
     const accountId = url.searchParams.get('accountId') ?? '';
+    this.markEvent(res, { backendId: accountId || undefined });
     const wc = await this.requirePage(accountId, res);
     if (!wc) return;
     const result = (await wc.executeJavaScript(`/*forge:read*/ (() => ({
@@ -253,6 +331,7 @@ export class ControlServer {
       url: location.href,
       title: document.title,
     }))()`)) as { text: string; url: string; title: string };
+    this.markEvent(res, { length: (result.text ?? '').length });
     this.send(res, 200, {
       ok: true,
       accountId,
@@ -268,6 +347,7 @@ export class ControlServer {
     const accountId = String(body.accountId ?? '');
     const text = typeof body.text === 'string' ? body.text : '';
     const submit = body.submit === true;
+    this.markEvent(res, { backendId: accountId || undefined, length: text.length });
     if (!text) return this.send(res, 400, { ok: false, error: 'text required' });
     const wc = await this.requirePage(accountId, res);
     if (!wc) return;
@@ -317,6 +397,7 @@ export class ControlServer {
     const body = await this.readBody(req);
     const accountId = String(body.accountId ?? '');
     const selector = typeof body.selector === 'string' ? body.selector : '';
+    this.markEvent(res, { backendId: accountId || undefined, length: selector.length });
     if (!selector || selector.length > 500) return this.send(res, 400, { ok: false, error: 'selector required (max 500 chars)' });
     const wc = await this.requirePage(accountId, res);
     if (!wc) return;
@@ -340,6 +421,7 @@ export class ControlServer {
 
   private async handleScreenshot(url: URL, res: http.ServerResponse): Promise<void> {
     const accountId = url.searchParams.get('accountId') ?? '';
+    this.markEvent(res, { backendId: accountId || undefined });
     const wc = await this.requirePage(accountId, res);
     if (!wc) return;
     const image = await wc.capturePage();
@@ -355,6 +437,100 @@ export class ControlServer {
       height: size.height,
       data: image.toPNG().toString('base64'),
     });
+  }
+
+
+  // ---- 后端注册表 / 工单台账 / 事件日志（一期纯台账，不自动执行）----
+
+  private handleBackends(res: http.ServerResponse): void {
+    if (!this.deps.listBackends) return this.send(res, 501, { ok: false, error: 'backend registry not available' });
+    const backends = this.deps.listBackends();
+    this.markEvent(res, { count: backends.length });
+    this.send(res, 200, { ok: true, backends });
+  }
+
+  private async handleJobsCreate(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (!this.deps.jobs) return this.send(res, 501, { ok: false, error: 'job queue not available' });
+    const body = await this.readBody(req);
+    const input: JobEnqueueInput = {
+      idempotencyKey: body.idempotencyKey as string,
+      prompt: body.prompt as string,
+      backendId: (body.backendId as string | null | undefined) ?? null,
+      title: (body.title as string | null | undefined) ?? null,
+      requiresApproval: body.requiresApproval === true,
+    };
+    this.markEvent(res, {
+      backendId: typeof input.backendId === 'string' ? input.backendId : undefined,
+      length: typeof input.prompt === 'string' ? input.prompt.length : undefined,
+    });
+    const { job, duplicate } = this.deps.jobs.enqueue(input); // QueueError -> handle() 映射状态码
+    this.markEvent(res, { jobId: job.id });
+    this.send(res, duplicate ? 200 : 201, { ok: true, job, duplicate });
+  }
+
+  private handleJobsList(url: URL, res: http.ServerResponse): void {
+    if (!this.deps.jobs) return this.send(res, 501, { ok: false, error: 'job queue not available' });
+    const limitParam = Number(url.searchParams.get('limit'));
+    const jobs = this.deps.jobs.list({
+      status: url.searchParams.get('status') ?? undefined,
+      backendId: url.searchParams.get('backendId') ?? undefined,
+      limit: Number.isFinite(limitParam) && limitParam > 0 ? limitParam : undefined,
+    });
+    this.markEvent(res, { count: jobs.length });
+    this.send(res, 200, { ok: true, jobs });
+  }
+
+  private async handleJobAction(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    jobId: string,
+    action: string,
+  ): Promise<void> {
+    if (!this.deps.jobs) return this.send(res, 501, { ok: false, error: 'job queue not available' });
+    const body = await this.readBody(req);
+    this.markEvent(res, {
+      jobId,
+      length:
+        typeof body.result === 'string' ? body.result.length : typeof body.error === 'string' ? body.error.length : undefined,
+    });
+    let job: Job;
+    switch (action) {
+      case 'claim':
+        job = this.deps.jobs.claim(jobId, {
+          workerId: body.workerId as string,
+          leaseMs: typeof body.leaseMs === 'number' ? body.leaseMs : undefined,
+          approve: body.approve === true,
+        });
+        break;
+      case 'complete':
+        job = this.deps.jobs.complete(jobId, {
+          workerId: typeof body.workerId === 'string' ? body.workerId : undefined,
+          result: typeof body.result === 'string' ? body.result : undefined,
+        });
+        break;
+      case 'fail':
+        job = this.deps.jobs.fail(jobId, {
+          workerId: typeof body.workerId === 'string' ? body.workerId : undefined,
+          error: typeof body.error === 'string' ? body.error : undefined,
+        });
+        break;
+      default:
+        job = this.deps.jobs.cancel(jobId);
+        break;
+    }
+    this.markEvent(res, { backendId: job.backendId ?? undefined });
+    this.send(res, 200, { ok: true, job });
+  }
+
+  private handleEvents(url: URL, res: http.ServerResponse): void {
+    if (!this.deps.events) return this.send(res, 501, { ok: false, error: 'event log not available' });
+    const since = Number(url.searchParams.get('since') ?? 0);
+    const limit = Number(url.searchParams.get('limit') ?? 100);
+    const result = this.deps.events.read(
+      Number.isFinite(since) && since > 0 ? since : 0,
+      Number.isFinite(limit) && limit > 0 ? limit : 100,
+    );
+    this.send(res, 200, { ok: true, events: result.events, lastSeq: result.lastSeq });
   }
 
   // ---- whitelisted file proxy ----
@@ -441,6 +617,7 @@ export class ControlServer {
     const content = typeof body.content === 'string' ? body.content : null;
     if (content === null) return this.send(res, 400, { ok: false, error: 'content (string) required' });
     const bytes = Buffer.byteLength(content, 'utf-8');
+    this.markEvent(res, { length: bytes });
     if (!isFileSizeAllowed(bytes)) {
       return this.send(res, 413, { ok: false, error: `content exceeds ${MAX_FILE_BYTES} bytes`, size: bytes });
     }

@@ -48,3 +48,101 @@ export interface SkillBundleInfo {
 }
 
 export const DEFAULT_URL = 'https://muse.ai';
+
+// ---- Agent 后端台账 / 工单队列 / 事件日志（一期，纯台账不自动执行）----
+// 方法参考 OpenHands Agent Canvas 的后端注册表与自动化台账思路（MIT），
+// 本实现为自研代码，不搬运其代码、不引入其依赖。见 docs/agent-backends.md。
+
+export type BackendKind = 'web-account';
+
+export type BackendHealthState =
+  | 'active'
+  | 'background'
+  | 'sleeping'
+  | 'not-created'
+  | 'cooldown'
+  | 'logged-out'
+  | 'locked';
+
+export interface BackendDescriptor {
+  id: string;
+  kind: BackendKind;
+  provider: string;
+  displayName: string;
+  url: string;
+  active: boolean;
+  capabilities: string[];
+  sandbox: {
+    level: 'account-partition';
+    partition: string;
+    /** 仅账号 URL 的 hostname；不是完整导航白名单（页面可跳转到登录域等）。 */
+    allowedHosts: string[];
+    fileRoots: string[];
+    shell: false;
+    evalJs: false;
+  };
+  health: {
+    state: BackendHealthState;
+    hasView: boolean;
+    loggedOut: boolean;
+    cooldownEndsAt: number | null;
+    memoryMB: number | null;
+    lastCheckedAt: number;
+  };
+}
+
+export type JobStatus =
+  | 'queued'
+  | 'claimed'
+  | 'running'
+  | 'needs_approval'
+  | 'done'
+  | 'failed'
+  | 'cancelled';
+
+export interface Job {
+  id: string;
+  idempotencyKey: string;
+  backendId: string | null;
+  title: string | null;
+  /** 明文落盘于 forge-desk-jobs.json，见 docs/agent-backends.md 安全硬线。 */
+  prompt: string;
+  status: JobStatus;
+  requiresApproval: boolean;
+  createdAt: number;
+  updatedAt: number;
+  claimedBy: string | null;
+  leaseExpiresAt: number | null;
+  attempts: number;
+  result: string | null;
+  error: string | null;
+  finishedAt: number | null;
+}
+
+export interface JobEnqueueInput {
+  idempotencyKey: string;
+  prompt: string;
+  backendId?: string | null;
+  title?: string | null;
+  requiresApproval?: boolean;
+}
+
+export interface ForgeEvent {
+  seq: number;
+  ts: number;
+  type: string;
+  route?: string;
+  method?: string;
+  status?: number;
+  outcome?: 'ok' | 'rejected' | 'error';
+  backendId?: string;
+  jobId?: string;
+  accountId?: string;
+  /** 只记长度/计数，绝不记正文。 */
+  length?: number;
+  count?: number;
+  durationMs?: number;
+  errorCode?: string;
+}
+
+export type ForgeEventInput = Omit<ForgeEvent, 'seq' | 'ts'> & { ts?: number };
