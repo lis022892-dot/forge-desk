@@ -33,7 +33,17 @@ import {
   truncateText,
 } from './controlLogic';
 import { QueueError, type ClaimOptions, type JobListFilter } from './queueLogic';
-import type { BackendDescriptor, ForgeEvent, ForgeEventInput, Job, JobEnqueueInput } from './types';
+import { EmployeeError } from './employeeLogic';
+import type {
+  BackendDescriptor,
+  Employee,
+  EmployeeBundle,
+  EmployeeInput,
+  ForgeEvent,
+  ForgeEventInput,
+  Job,
+  JobEnqueueInput,
+} from './types';
 
 export interface ControlWebContents {
   executeJavaScript(code: string): Promise<unknown>;
@@ -48,10 +58,22 @@ export interface ControlWebContents {
 export interface ControlJobs {
   enqueue(input: JobEnqueueInput): { job: Job; duplicate: boolean };
   list(filter?: JobListFilter): Job[];
+  findByIdempotencyKey?(key: string): Job | null;
   claim(id: string, opts: ClaimOptions): Job;
   complete(id: string, opts: { workerId?: string; result?: string }): Job;
   fail(id: string, opts: { workerId?: string; error?: string }): Job;
   cancel(id: string): Job;
+}
+
+/** AI 员工档案（学 Muse4AI 方法）。可选：老 fake 不提供也不破。 */
+export interface ControlEmployees {
+  list(): Employee[];
+  get(handle: string): Employee | null;
+  upsert(input: EmployeeInput): { employee: Employee; created: boolean };
+  remove(handle: string): Employee;
+  exportBundle(handle: string, includeAccountBinding?: boolean): EmployeeBundle;
+  importBundle(raw: unknown): { employee: Employee; created: boolean };
+  brief(handle: string, task: string): { employee: Employee; code: string; prompt: string };
 }
 
 /** 事件日志（脱敏）。可选：老 fake 不提供也不破。 */
@@ -77,6 +99,7 @@ export interface ControlDeps {
   listBackends?: () => BackendDescriptor[];
   jobs?: ControlJobs;
   events?: ControlEvents;
+  employees?: ControlEmployees;
 }
 
 export interface ControlInfo {
@@ -285,10 +308,24 @@ export class ControlServer {
           return this.handleJobsList(url, res);
         case 'GET /api/events':
           return this.handleEvents(url, res);
+        case 'GET /api/employees':
+          return this.handleEmployeesList(res);
+        case 'POST /api/employees':
+          return await this.handleEmployeesUpsert(req, res);
+        case 'POST /api/employees/import':
+          return await this.handleEmployeesImport(req, res);
         default: {
           const jobAction = url.pathname.match(/^\/api\/jobs\/([^/]+)\/(claim|complete|fail|cancel)$/);
           if (req.method === 'POST' && jobAction) {
             return await this.handleJobAction(req, res, decodeURIComponent(jobAction[1]), jobAction[2]);
+          }
+          const empAction = url.pathname.match(/^\/api\/employees\/([^/]+)\/(brief|export|delete)$/);
+          if (req.method === 'POST' && empAction) {
+            return await this.handleEmployeeAction(req, res, decodeURIComponent(empAction[1]), empAction[2]);
+          }
+          const empGet = url.pathname.match(/^\/api\/employees\/([^/]+)$/);
+          if (req.method === 'GET' && empGet) {
+            return this.handleEmployeeGet(res, decodeURIComponent(empGet[1]));
           }
           return this.send(res, 404, { ok: false, error: `unknown route: ${route}` });
         }
@@ -296,7 +333,13 @@ export class ControlServer {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const status =
-        err instanceof QueueError ? err.status : msg === 'body too large' ? 413 : msg === 'invalid JSON body' ? 400 : 500;
+        err instanceof QueueError || err instanceof EmployeeError
+          ? err.status
+          : msg === 'body too large'
+            ? 413
+            : msg === 'invalid JSON body'
+              ? 400
+              : 500;
       return this.send(res, status, { ok: false, error: msg });
     }
   }
@@ -531,6 +574,81 @@ export class ControlServer {
       Number.isFinite(limit) && limit > 0 ? limit : 100,
     );
     this.send(res, 200, { ok: true, events: result.events, lastSeq: result.lastSeq });
+  }
+
+  // ---- AI 员工档案（学 Muse4AI 方法：档案/按 handle 派单/任务编号）----
+  // 派单只把组装好的简报入工单队列，不自动执行；执行仍由总控/用户决定。
+
+  private handleEmployeesList(res: http.ServerResponse): void {
+    if (!this.deps.employees) return this.send(res, 501, { ok: false, error: 'employees not available' });
+    const employees = this.deps.employees.list();
+    this.markEvent(res, { count: employees.length });
+    this.send(res, 200, { ok: true, employees });
+  }
+
+  private handleEmployeeGet(res: http.ServerResponse, handle: string): void {
+    if (!this.deps.employees) return this.send(res, 501, { ok: false, error: 'employees not available' });
+    const employee = this.deps.employees.get(handle);
+    if (!employee) return this.send(res, 404, { ok: false, error: `unknown employee: ${handle}` });
+    this.markEvent(res, { backendId: employee.accountId ?? undefined });
+    this.send(res, 200, { ok: true, employee });
+  }
+
+  private async handleEmployeesUpsert(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (!this.deps.employees) return this.send(res, 501, { ok: false, error: 'employees not available' });
+    const body = await this.readBody(req);
+    const { employee, created } = this.deps.employees.upsert(body as unknown as EmployeeInput);
+    this.markEvent(res, { backendId: employee.accountId ?? undefined });
+    this.send(res, created ? 201 : 200, { ok: true, employee, created });
+  }
+
+  private async handleEmployeesImport(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (!this.deps.employees) return this.send(res, 501, { ok: false, error: 'employees not available' });
+    const body = await this.readBody(req);
+    const { employee, created } = this.deps.employees.importBundle(body.bundle ?? body);
+    this.markEvent(res, { backendId: employee.accountId ?? undefined });
+    this.send(res, created ? 201 : 200, { ok: true, employee, created });
+  }
+
+  private async handleEmployeeAction(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    handle: string,
+    action: string,
+  ): Promise<void> {
+    if (!this.deps.employees) return this.send(res, 501, { ok: false, error: 'employees not available' });
+    const body = await this.readBody(req);
+    if (action === 'delete') {
+      const removed = this.deps.employees.remove(handle);
+      this.markEvent(res, { backendId: removed.accountId ?? undefined });
+      return this.send(res, 200, { ok: true, removed: removed.handle });
+    }
+    if (action === 'export') {
+      const bundle = this.deps.employees.exportBundle(handle, body.includeAccountBinding === true);
+      return this.send(res, 200, { ok: true, bundle });
+    }
+    // brief：按 handle 派单。必填 task + requestId（幂等键，学 Muse4AI
+    // task_create 的 unique request_id：重试不重复派单、不烧任务编号）。
+    if (!this.deps.jobs) return this.send(res, 501, { ok: false, error: 'job queue not available' });
+    const task = typeof body.task === 'string' ? body.task : '';
+    const requestId = typeof body.requestId === 'string' ? body.requestId.trim() : '';
+    if (!task.trim()) return this.send(res, 400, { ok: false, error: 'task required' });
+    if (!requestId) return this.send(res, 400, { ok: false, error: 'requestId required (idempotency key)' });
+    const existing = this.deps.jobs.findByIdempotencyKey?.(requestId) ?? null;
+    if (existing) {
+      this.markEvent(res, { jobId: existing.id, backendId: existing.backendId ?? undefined });
+      return this.send(res, 200, { ok: true, job: existing, duplicate: true });
+    }
+    const { employee, code, prompt } = this.deps.employees.brief(handle, task);
+    const { job, duplicate } = this.deps.jobs.enqueue({
+      idempotencyKey: requestId,
+      prompt,
+      backendId: employee.accountId,
+      title: `[${code}] ${employee.handle} ${task.trim().slice(0, 60)}`,
+      requiresApproval: body.requiresApproval === true,
+    });
+    this.markEvent(res, { jobId: job.id, backendId: employee.accountId ?? undefined, length: prompt.length });
+    this.send(res, duplicate ? 200 : 201, { ok: true, employee, code, job, duplicate });
   }
 
   // ---- whitelisted file proxy ----

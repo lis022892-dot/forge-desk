@@ -12,6 +12,7 @@ import { ControlServer, type ControlInfo } from './controlServer';
 import { deriveBackends } from './backendRegistry';
 import { JobStore } from './jobStore';
 import { EventLog } from './eventLog';
+import { EmployeeStore } from './employeeStore';
 import type { Account, StorageInfo } from './types';
 import { DEFAULT_URL } from './types';
 
@@ -31,6 +32,7 @@ let control: ControlServer | null = null;
 // 工单/事件台账实例（userData 目录，跨控制接口开关复用；不进 pushState）
 let jobStore: JobStore | null = null;
 let eventLog: EventLog | null = null;
+let employeeStore: EmployeeStore | null = null;
 
 function controlInfo(): ControlInfo & { mode: string; migratedFrom?: string } {
   const base: ControlInfo = control
@@ -67,6 +69,7 @@ async function syncControlServer(): Promise<void> {
   if (enabled && !control) {
     jobStore ??= JobStore.inDir(dataDir.userDataDir);
     eventLog ??= EventLog.inDir(dataDir.userDataDir);
+    employeeStore ??= EmployeeStore.inDir(dataDir.userDataDir);
     control = new ControlServer({
       version: app.getVersion(),
       exeDir: dataDir.exeDir,
@@ -94,6 +97,7 @@ async function syncControlServer(): Promise<void> {
         }),
       jobs: jobStore,
       events: eventLog,
+      employees: employeeStore,
     });
     try {
       await control.start();

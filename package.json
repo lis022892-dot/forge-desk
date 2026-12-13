@@ -56,8 +56,8 @@
     "dist": "npm run build && electron-builder --win portable nsis",
     "dist:dir": "npm run build && electron-builder --dir",
     "start": "electron .",
-    "test": "npm run build && node scripts/test-control-api.mjs && node scripts/test-agent-queue.mjs && node scripts/test-storage.mjs",
+    "test": "npm run build && node scripts/test-control-api.mjs && node scripts/test-agent-queue.mjs && node scripts/test-storage.mjs && node scripts/test-employees.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json"
   },
-  "version": "1.2.3"
+  "version": "1.2.4"
 }

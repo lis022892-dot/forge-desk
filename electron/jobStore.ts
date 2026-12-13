@@ -83,6 +83,10 @@ export class JobStore {
     return this.jobs.find((j) => j.id === id) ?? null;
   }
 
+  findByIdempotencyKey(key: string): Job | null {
+    return this.jobs.find((j) => j.idempotencyKey === key) ?? null;
+  }
+
   claim(id: string, opts: ClaimOptions): Job {
     const result = claimJob(this.jobs, id, opts, this.now());
     this.jobs = result.jobs;

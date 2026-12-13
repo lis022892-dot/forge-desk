@@ -162,3 +162,51 @@ export interface ForgeEvent {
 }
 
 export type ForgeEventInput = Omit<ForgeEvent, 'seq' | 'ts'> & { ts?: number };
+
+// ---- AI 员工档案（学 Muse4AI 的员工档案方法，MIT；自研实现）----
+// 员工是持久档案（身份/风格/记忆/技能），与账号一对一绑定但可解绑迁移；
+// 按 handle 派单，简报入工单队列。见 docs/ai-employees.md。
+
+export interface Employee {
+  /** 唯一派单名，形如 @scriptwriter（小写）。 */
+  handle: string;
+  displayName: string;
+  role: string;
+  /** 绑定的账号 id（backendId）；null = 未绑定。一个账号同时只供一个员工。 */
+  accountId: string | null;
+  /** 身份：是谁、负责什么。明文落盘，勿写密钥。 */
+  identity: string;
+  /** 风格与规矩：怎么说话、什么不能做。 */
+  soul: string;
+  /** 长期记忆：跨任务保留的事实与偏好。 */
+  memory: string;
+  /** 技能条目：每条一份 how-to 文本。 */
+  skills: string[];
+  /** 并发上限声明（1..20）；台账口径，执行席据此限流。 */
+  concurrency: number;
+  /** 已派单计数，任务编号序号来源。 */
+  taskSeq: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EmployeeInput {
+  handle: string;
+  displayName?: string;
+  role?: string;
+  /** undefined = 保持原绑定；null = 解绑；字符串 = 绑定该账号。 */
+  accountId?: string | null;
+  identity?: string;
+  soul?: string;
+  memory?: string;
+  skills?: string[];
+  concurrency?: number;
+}
+
+/** 可移植档案包：默认不带账号绑定，换机/换号时档案跟人走、登录态不跟。 */
+export interface EmployeeBundle {
+  kind: 'forgedesk-employee';
+  version: 1;
+  exportedAt: number;
+  employee: Required<Omit<EmployeeInput, 'handle'>> & { handle: string };
+}
