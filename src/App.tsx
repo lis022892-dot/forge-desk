@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, AppState, SkillBundleInfo } from './types';
 import { getLang, setLang, t, type Lang } from './i18n';
 
@@ -11,9 +11,18 @@ function fmtCountdown(endsAt: number, now: number): string {
   return `${m}:${String(r).padStart(2, '0')}`;
 }
 
+/** 冷却倒计时隔离小组件：只有它自己每秒更新，主界面不因时钟重渲染 */
+const CooldownChip = memo(function CooldownChip({ endsAt }: { endsAt: number }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const tick = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, []);
+  return <span className="chip cool">冷却 {fmtCountdown(endsAt, now)}</span>;
+});
+
 export default function App() {
   const [state, setState] = useState<AppState | null>(null);
-  const [now, setNow] = useState(Date.now());
   const [toast, setToast] = useState<string | null>(null);
   const [showAccountForm, setShowAccountForm] = useState<Account | 'new' | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -52,11 +61,9 @@ export default function App() {
       if (action === 'find') setFindOpen(true);
       if (action === 'mini') setMini(payload === 1);
     });
-    const tick = window.setInterval(() => setNow(Date.now()), 1000);
     return () => {
       off();
       offShortcut();
-      window.clearInterval(tick);
     };
   }, []);
 
@@ -116,11 +123,20 @@ export default function App() {
     const container = contentRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
+    let raf = 0;
+    let pendingRatio: number | null = null;
     const move = (ev: MouseEvent) => {
-      const ratio = (ev.clientX - rect.left) / rect.width;
-      void api.setSplitRatio(Math.min(0.75, Math.max(0.25, ratio)));
+      pendingRatio = Math.min(0.75, Math.max(0.25, (ev.clientX - rect.left) / rect.width));
+      if (!raf) {
+        raf = window.requestAnimationFrame(() => {
+          raf = 0;
+          if (pendingRatio != null) void api.setSplitRatio(pendingRatio);
+        });
+      }
     };
     const up = () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      if (pendingRatio != null) void api.setSplitRatio(pendingRatio);
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
     };
@@ -195,7 +211,7 @@ export default function App() {
                         <div>
                           {rt?.state === 'sleeping' ? t('休眠中') : rt?.memoryMB != null ? `${t('内存')} ≈ ${rt.memoryMB} MB` : t('运行中')}
                           {rt?.loggedOut && <> <span className="chip out">{t('掉登录')}</span></>}
-                          {cd && <> <span className="chip cool">冷却 {fmtCountdown(cd.endsAt, now)}</span></>}
+                          {cd && <> <CooldownChip endsAt={cd.endsAt} /></>}
                         </div>
                       </div>
                     </div>
@@ -649,7 +665,7 @@ function SettingsModal({
         <div className="field">
           <label>{t('版本')}</label>
           <div className="row">
-            <span className="chip">ForgeDesk v1.2.0</span>
+            <span className="chip">ForgeDesk v1.2.1</span>
             <button onClick={() => void api.openExternal('https://github.com')}>{t('检查新版（打开 GitHub）')}</button>
           </div>
           <div style={{ color: 'var(--muted)', fontSize: 11 }}>{t('无自动更新：新版手动下载替换即可。')}</div>

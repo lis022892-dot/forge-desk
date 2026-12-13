@@ -14,6 +14,10 @@ import { DEFAULT_URL } from './types';
 const dataDir: DataDirInfo = setupUserData();
 console.log(`[ForgeDesk] data dir mode=${dataDir.mode} userData=${dataDir.userDataDir} exeDir=${dataDir.exeDir}${dataDir.note ? ` (${dataDir.note})` : ''}`);
 
+// 渲染优化：硬件加速默认开（不 disable），GPU 光栅化 + zero-copy 减少合成卡顿
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-zero-copy');
+
 let win: BrowserWindow | null = null;
 let store: Store;
 let views: ViewManager;
@@ -65,10 +69,11 @@ async function syncControlServer(): Promise<void> {
   pushState();
 }
 
+let lastPushedJson = '';
 function pushState(): void {
   if (!win || win.isDestroyed()) return;
   const data = store.get();
-  win.webContents.send('state:push', {
+  const payload = {
     accounts: data.accounts,
     settings: data.settings,
     cooldowns: data.cooldowns,
@@ -78,7 +83,12 @@ function pushState(): void {
     locked,
     pinSet: Boolean(data.pinHash),
     control: controlInfo(),
-  });
+  };
+  // 内容没变不推送，避免渲染层无谓全量重渲染（内存读数变化除外，它本身会让 JSON 不同）
+  const json = JSON.stringify(payload);
+  if (json === lastPushedJson) return;
+  lastPushedJson = json;
+  win.webContents.send('state:push', payload);
 }
 
 function newId(): string {
@@ -256,9 +266,10 @@ function registerIpc(): void {
   });
   ipcMain.handle('view:splitRatio', (_e, ratio: number) => {
     views.setSplitRatio(ratio);
-    store.update((d) => {
-      if (d.split) d.split.ratio = ratio;
-    });
+    // 拖动中高频调用：只改内存，防抖落盘，避免每帧同步写文件卡住主进程
+    const data = store.get();
+    if (data.split) data.split.ratio = ratio;
+    store.saveSoon();
   });
   ipcMain.handle('view:hibernate', (_e, id: string) => views.hibernate(id));
   ipcMain.handle('view:reload', () => views.reloadActive());
@@ -397,7 +408,7 @@ app.whenReady().then(() => {
   void syncControlServer();
   setInterval(checkCooldowns, 15_000);
   setInterval(() => views.autoHibernate(store.get().settings.autoHibernateMinutes), 60_000);
-  setInterval(pushState, 10_000); // 内存读数刷新
+  setInterval(pushState, 30_000); // 内存读数刷新（降频，内容不变时 pushState 内部去重）
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

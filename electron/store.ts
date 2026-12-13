@@ -46,6 +46,17 @@ export class Store {
     fs.renameSync(tmp, this.filePath);
   }
 
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** 防抖落盘：高频小改动（如分屏比例拖动）合并为一次写盘 */
+  saveSoon(delayMs = 800): void {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.save();
+    }, delayMs);
+  }
+
   update(mutator: (d: StoreData) => void): StoreData {
     mutator(this.data);
     this.save();

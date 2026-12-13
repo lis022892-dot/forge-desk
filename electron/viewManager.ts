@@ -99,6 +99,7 @@ interface ViewEntry {
   loggedOut: boolean;
   profileName: string | null;
   profileAvatar: string | null;
+  lastScrapeAt: number;
 }
 
 export interface ViewManagerEvents {
@@ -117,8 +118,18 @@ export class ViewManager {
   private miniMode = false;
   private savedBounds: Electron.Rectangle | null = null;
 
+  private layoutQueued = false;
+
   constructor(private win: BrowserWindow, private events: ViewManagerEvents) {
-    win.on('resize', () => this.layout());
+    // resize 高频触发：合并到下一帧再 layout，避免拖窗口时反复 setBounds
+    win.on('resize', () => {
+      if (this.layoutQueued) return;
+      this.layoutQueued = true;
+      setImmediate(() => {
+        this.layoutQueued = false;
+        this.layout();
+      });
+    });
   }
 
   setAccounts(accounts: Account[]): void {
@@ -192,6 +203,7 @@ export class ViewManager {
       loggedOut: false,
       profileName: null,
       profileAvatar: null,
+      lastScrapeAt: 0,
     };
     this.entries.set(account.id, entry);
     this.wireNavigation(account, entry);
@@ -239,13 +251,15 @@ export class ViewManager {
     wc.on('will-redirect', guard);
     const checkLogin = (url: string) => {
       const lost = LOGIN_RE.test(url) && !/muse\.ai\/?$/.test(url);
+      // 只在状态真变化时通知：SPA 页内导航很频繁，无条件 pushState 会反复全量重渲染侧栏
       if (lost && !entry.loggedOut) {
         entry.loggedOut = true;
         this.events.onLoginLost(account);
+        this.events.onStateChanged();
       } else if (!lost && entry.loggedOut && /muse\.ai/.test(url)) {
         entry.loggedOut = false;
+        this.events.onStateChanged();
       }
-      this.events.onStateChanged();
     };
     wc.on('did-navigate', (_e, url) => {
       checkLogin(url);
@@ -256,8 +270,11 @@ export class ViewManager {
     wc.on('before-input-event', (_e, input) => this.events.onShortcutInput(input));
   }
 
-  /** 尽力而为：从页面 DOM 抓 Muse 名字/头像，失败静默 */
+  /** 尽力而为：从页面 DOM 抓 Muse 名字/头像，失败静默。节流：已有资料 60s 内不重抓 */
   private async scrapeProfile(entry: ViewEntry): Promise<void> {
+    const now = Date.now();
+    if (entry.profileName && now - entry.lastScrapeAt < 60_000) return;
+    entry.lastScrapeAt = now;
     try {
       const result = (await entry.view.webContents.executeJavaScript(`(() => {
         const imgs = [...document.querySelectorAll('img')];
@@ -326,7 +343,11 @@ export class ViewManager {
     const areaW = Math.max(0, w - x0);
     const areaH = Math.max(0, h - y0);
     for (const entry of this.entries.values()) {
-      if (this.overlayOpen) { entry.view.setVisible(false); continue; }
+      if (this.overlayOpen) {
+        entry.view.setVisible(false);
+        entry.view.webContents.setBackgroundThrottling(true);
+        continue;
+      }
       const isActive = entry.accountId === this.activeId;
       const isRight = entry.accountId === this.splitRightId;
       if (this.splitRightId && (isActive || isRight)) {
@@ -334,11 +355,16 @@ export class ViewManager {
         if (isActive) entry.view.setBounds({ x: x0, y: y0, width: leftW, height: areaH });
         else entry.view.setBounds({ x: x0 + leftW, y: y0, width: areaW - leftW, height: areaH });
         entry.view.setVisible(true);
+        entry.view.webContents.setBackgroundThrottling(false);
       } else if (isActive) {
         entry.view.setBounds({ x: x0, y: y0, width: areaW, height: areaH });
         entry.view.setVisible(true);
+        // 活跃视图不节流：流式输出/动画保持丝滑
+        entry.view.webContents.setBackgroundThrottling(false);
       } else {
         entry.view.setVisible(false);
+        // 非活跃视图节流：后台定时器降频，不抢活跃视图的 CPU
+        entry.view.webContents.setBackgroundThrottling(true);
       }
     }
   }
