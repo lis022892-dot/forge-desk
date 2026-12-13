@@ -13,6 +13,22 @@ export interface AppSettings {
   lockOnStart: boolean;
   controlEnabled: boolean; // 本地控制接口（127.0.0.1 + token），默认开
   fileRoots: string[]; // 文件代理白名单附加目录（exe 目录始终在白名单内）
+  downloadDir?: string; // 下载保存位置；空/缺失 = 系统默认下载目录
+}
+
+export interface StorageInfo {
+  currentDir: string;
+  mode: string;
+  defaultDataDir: string;
+  exeDir: string;
+  isCustom: boolean;
+  pointerFile: string;
+  migratedFrom?: string;
+  pendingMigration?: { from: string; to: string };
+  migrationError?: string;
+  downloadDir: string; // 自定义下载目录，空 = 系统默认
+  systemDownloadDir: string;
+  version: string;
 }
 
 export interface Cooldown {

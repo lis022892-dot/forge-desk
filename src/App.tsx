@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Account, AppState, SkillBundleInfo } from './types';
+import type { Account, AppState, SkillBundleInfo, StorageInfo } from './types';
 import { getLang, setLang, t, type Lang } from './i18n';
 
 const api = window.forgeDesk;
@@ -61,11 +61,18 @@ export default function App() {
       if (action === 'find') setFindOpen(true);
       if (action === 'mini') setMini(payload === 1);
     });
+    const offDownload = api.onDownload((info) => {
+      if (info.state === 'completed') showToast(`${t('下载完成')}：${info.filename}`);
+      else if (info.state === 'cancelled') showToast(t('下载已取消'));
+      else if (info.state === 'fallback') showToast(t('下载目录不可用，已回退系统默认保存'));
+      else showToast(`${t('下载失败')}：${info.filename}`);
+    });
     return () => {
       off();
       offShortcut();
+      offDownload();
     };
-  }, []);
+  }, [showToast]);
 
   const runtimeById = useMemo(() => {
     const m = new Map<string, AppState['runtime'][number]>();
@@ -492,6 +499,26 @@ function SettingsModal({
   const [pinEnabled, setPinEnabled] = useState(state.settings.pinEnabled);
   const [lockOnStart, setLockOnStart] = useState(state.settings.lockOnStart);
   const [busy, setBusy] = useState(false);
+  const [storage, setStorage] = useState<StorageInfo | null>(null);
+  const [dataSize, setDataSize] = useState<number | null>(null);
+
+  const refreshStorage = useCallback(async () => {
+    const info = (await api.getStorageInfo()) as StorageInfo;
+    setStorage(info);
+    setDataSize(null);
+    const size = (await api.getDataDirSize()) as number;
+    setDataSize(size);
+  }, []);
+  useEffect(() => {
+    void refreshStorage();
+  }, [refreshStorage]);
+
+  const fmtSize = (bytes: number) =>
+    bytes >= 1024 ** 3
+      ? `${(bytes / 1024 ** 3).toFixed(2)} GB`
+      : bytes >= 1024 ** 2
+        ? `${(bytes / 1024 ** 2).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
   return (
     <div className="modal-mask" onClick={onClose}>
@@ -590,6 +617,119 @@ function SettingsModal({
         </div>
 
         <div className="field" style={{ marginTop: 16 }}>
+          <label>{t('存储位置（账号、登录、工单、日志保存在这里）')}</label>
+          <div style={{ color: 'var(--muted)', fontSize: 11, lineHeight: 1.8, wordBreak: 'break-all' }}>
+            {t('当前数据目录')}: {storage?.currentDir ?? state.control?.userDataDir}{' '}
+            <span className="chip">{storage?.isCustom ? t('自定义位置') : t('默认位置')}</span>
+            <br />
+            {t('占用')}: {dataSize == null ? t('计算中…') : fmtSize(dataSize)}
+            {storage?.migratedFrom ? (
+              <>
+                <br />
+                {t('已从旧目录迁移，旧目录保留未删，确认无误后可手动删除')}: {storage.migratedFrom}
+              </>
+            ) : null}
+            {storage?.migrationError ? (
+              <>
+                <br />
+                <span className="error">{t('迁移失败，已回退旧目录，数据未丢')}：{storage.migrationError}</span>
+              </>
+            ) : null}
+            {storage?.pendingMigration ? (
+              <>
+                <br />
+                {t('重启后迁移到')}: {storage.pendingMigration.to}
+              </>
+            ) : null}
+          </div>
+          <div className="row" style={{ marginTop: 6 }}>
+            <button onClick={() => void api.openDataDir()}>{t('打开文件夹')}</button>
+            <button
+              disabled={busy}
+              onClick={async () => {
+                const picked = (await api.pickDataDir()) as
+                  | { path?: string; hasExistingData?: boolean; error?: string }
+                  | null;
+                if (!picked) return;
+                if (picked.error || !picked.path) return showToast(picked.error ?? t('已取消'));
+                if (picked.hasExistingData && !window.confirm(t('目标已有 ForgeDesk 数据，切换过去将使用那份数据，不会覆盖合并。确定吗？'))) return;
+                const r = (await api.applyDataDir(picked.path, picked.hasExistingData === true)) as { ok?: boolean; error?: string };
+                if (r.error) return showToast(r.error);
+                showToast(t('已设定，重启后自动迁移（旧目录保留不删）'));
+                void refreshStorage();
+              }}
+            >
+              {t('更改位置')}
+            </button>
+            <button
+              disabled={busy || !storage?.isCustom}
+              onClick={async () => {
+                let r = (await api.restoreDefaultDataDir(false)) as {
+                  ok?: boolean;
+                  error?: string;
+                  needsConfirm?: boolean;
+                  alreadyDefault?: boolean;
+                };
+                if (r.needsConfirm) {
+                  if (!window.confirm(t('目标已有 ForgeDesk 数据，切换过去将使用那份数据，不会覆盖合并。确定吗？'))) return;
+                  r = (await api.restoreDefaultDataDir(true)) as typeof r;
+                }
+                if (r.error) return showToast(r.error);
+                showToast(r.alreadyDefault ? t('已是默认位置') : t('已设定，重启后自动迁移（旧目录保留不删）'));
+                void refreshStorage();
+              }}
+            >
+              {t('恢复默认')}
+            </button>
+            {storage?.pendingMigration && (
+              <>
+                <button className="gold" onClick={() => void api.restartApp()}>{t('立即重启迁移')}</button>
+                <button
+                  onClick={async () => {
+                    await api.cancelPendingMigration();
+                    void refreshStorage();
+                  }}
+                >
+                  {t('取消待迁移')}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="field" style={{ marginTop: 16 }}>
+          <label>{t('下载保存位置')}</label>
+          <div style={{ color: 'var(--muted)', fontSize: 11, lineHeight: 1.8, wordBreak: 'break-all' }}>
+            {t('当前下载目录')}: {storage?.downloadDir || storage?.systemDownloadDir || ''}{' '}
+            {!storage?.downloadDir && <span className="chip">{t('系统默认')}</span>}
+          </div>
+          <div className="row" style={{ marginTop: 6 }}>
+            <button onClick={() => void api.openDownloadDir()}>{t('打开文件夹')}</button>
+            <button
+              disabled={busy}
+              onClick={async () => {
+                const r = (await api.pickDownloadDir()) as { path?: string; error?: string } | null;
+                if (!r) return;
+                if (r.error) return showToast(r.error);
+                showToast(t('设置已保存'));
+                void refreshStorage();
+              }}
+            >
+              {t('选择文件夹')}
+            </button>
+            <button
+              disabled={busy || !storage?.downloadDir}
+              onClick={async () => {
+                await api.clearDownloadDir();
+                void refreshStorage();
+              }}
+            >
+              {t('恢复默认')}
+            </button>
+          </div>
+        </div>
+
+        <div className="field" style={{ marginTop: 16 }}>
           <label>{t('本地控制接口（仅 127.0.0.1 + token，让助手操作已登录账号）')}</label>
           <label className="check" style={{ marginBottom: 8 }}>
             <input
@@ -665,7 +805,7 @@ function SettingsModal({
         <div className="field">
           <label>{t('版本')}</label>
           <div className="row">
-            <span className="chip">ForgeDesk v1.2.1</span>
+            <span className="chip">ForgeDesk v{state.version ?? '—'}</span>
             <button onClick={() => void api.openExternal('https://github.com')}>{t('检查新版（打开 GitHub）')}</button>
           </div>
           <div style={{ color: 'var(--muted)', fontSize: 11 }}>{t('无自动更新：新版手动下载替换即可。')}</div>

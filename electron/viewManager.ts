@@ -1,5 +1,13 @@
 import { BrowserWindow, Notification, WebContentsView, app, session, shell } from 'electron';
+import fs from 'node:fs';
 import type { Account, AccountRuntime } from './types';
+import { uniqueDownloadPath } from './storageLogic';
+
+export interface DownloadEventInfo {
+  state: 'completed' | 'cancelled' | 'interrupted' | 'fallback';
+  filename: string;
+  accountId: string;
+}
 
 const SIDEBAR_WIDTH = 264;
 const TOPBAR_HEIGHT = 48;
@@ -107,6 +115,9 @@ export interface ViewManagerEvents {
   onProfile: (accountId: string, name: string | null, avatar: string | null) => void;
   onStateChanged: () => void;
   onShortcutInput: (input: Electron.Input) => void;
+  /** 自定义下载保存位置；空字符串 = 系统默认行为。 */
+  getDownloadDir?: () => string;
+  onDownload?: (info: DownloadEventInfo) => void;
 }
 
 export class ViewManager {
@@ -119,6 +130,7 @@ export class ViewManager {
   private savedBounds: Electron.Rectangle | null = null;
 
   private layoutQueued = false;
+  private downloadWiredSessions = new Set<string>();
 
   constructor(private win: BrowserWindow, private events: ViewManagerEvents) {
     // resize 高频触发：合并到下一帧再 layout，避免拖窗口时反复 setBounds
@@ -186,8 +198,10 @@ export class ViewManager {
   private ensureView(account: Account): ViewEntry {
     const existing = this.entries.get(account.id);
     if (existing) return existing;
-    const ses = session.fromPartition(`persist:forge-acct-${account.id}`);
+    const partition = `persist:forge-acct-${account.id}`;
+    const ses = session.fromPartition(partition);
     ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    this.wireDownloads(account, ses, partition);
     const view = new WebContentsView({
       webPreferences: {
         session: ses,
@@ -210,6 +224,28 @@ export class ViewManager {
     this.win.contentView.addChildView(view);
     void view.webContents.loadURL(account.url);
     return entry;
+  }
+
+  /** 每账号 session 只注册一次 will-download；弹窗继承同一 session 自动覆盖。 */
+  private wireDownloads(account: Account, ses: Electron.Session, partition: string): void {
+    if (this.downloadWiredSessions.has(partition)) return;
+    this.downloadWiredSessions.add(partition);
+    ses.on('will-download', (_event, item) => {
+      const filename = item.getFilename();
+      const dir = (this.events.getDownloadDir?.() ?? '').trim();
+      if (dir) {
+        try {
+          fs.mkdirSync(dir, { recursive: true });
+          item.setSavePath(uniqueDownloadPath(dir, filename));
+        } catch {
+          // 目录建不了：回退 Electron 默认保存行为，只记状态不记 URL
+          this.events.onDownload?.({ state: 'fallback', filename, accountId: account.id });
+        }
+      }
+      item.once('done', (_e, state) => {
+        this.events.onDownload?.({ state, filename, accountId: account.id });
+      });
+    });
   }
 
   private wireNavigation(account: Account, entry: ViewEntry): void {

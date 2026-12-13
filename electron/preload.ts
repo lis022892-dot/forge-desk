@@ -24,9 +24,28 @@ const api = {
       lockOnStart: boolean;
       controlEnabled: boolean;
       fileRoots: string[];
+      downloadDir: string;
     }>,
   ) => ipcRenderer.invoke('settings:update', patch),
   pickControlRoot: () => ipcRenderer.invoke('control:pickRoot'),
+  getStorageInfo: () => ipcRenderer.invoke('storage:getInfo'),
+  getDataDirSize: () => ipcRenderer.invoke('storage:dirSize'),
+  openDataDir: () => ipcRenderer.invoke('storage:openDataDir'),
+  openDownloadDir: () => ipcRenderer.invoke('storage:openDownloadDir'),
+  pickDataDir: () => ipcRenderer.invoke('storage:pickDataDir'),
+  applyDataDir: (target: string, confirmedExisting?: boolean) =>
+    ipcRenderer.invoke('storage:applyDataDir', target, confirmedExisting),
+  restoreDefaultDataDir: (confirmedExisting?: boolean) =>
+    ipcRenderer.invoke('storage:restoreDefaultDataDir', confirmedExisting),
+  cancelPendingMigration: () => ipcRenderer.invoke('storage:cancelPendingMigration'),
+  restartApp: () => ipcRenderer.invoke('app:restart'),
+  pickDownloadDir: () => ipcRenderer.invoke('storage:pickDownloadDir'),
+  clearDownloadDir: () => ipcRenderer.invoke('storage:clearDownloadDir'),
+  onDownload: (cb: (info: { state: string; filename: string; accountId: string }) => void) => {
+    const listener = (_e: unknown, info: { state: string; filename: string; accountId: string }) => cb(info);
+    ipcRenderer.on('download:event', listener as never);
+    return () => ipcRenderer.removeListener('download:event', listener as never);
+  },
   setPin: (pin: string) => ipcRenderer.invoke('pin:set', pin),
   verifyPin: (pin: string) => ipcRenderer.invoke('pin:verify', pin),
   lock: () => ipcRenderer.invoke('pin:lock'),

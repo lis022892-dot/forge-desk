@@ -5,12 +5,14 @@ import { ViewManager } from './viewManager';
 import { exportBackup, importBackup } from './backup';
 import { parseSkillBundle } from './skillBundle';
 import { hashPin, verifyPin } from './pin';
-import { setupUserData, type DataDirInfo } from './paths';
+import { clearLocationPointer, setupUserData, writeLocationPointer, type DataDirInfo } from './paths';
+import { dirSizeBytes, ensureWritableDir, validateDataDirTarget } from './storageLogic';
+import fs from 'node:fs';
 import { ControlServer, type ControlInfo } from './controlServer';
 import { deriveBackends } from './backendRegistry';
 import { JobStore } from './jobStore';
 import { EventLog } from './eventLog';
-import type { Account } from './types';
+import type { Account, StorageInfo } from './types';
 import { DEFAULT_URL } from './types';
 
 // 便携数据目录：必须在 app ready / 任何 session 访问之前决定 userData
@@ -41,6 +43,23 @@ function controlInfo(): ControlInfo & { mode: string; migratedFrom?: string } {
         exeDir: dataDir.exeDir,
       };
   return { ...base, mode: dataDir.mode, migratedFrom: dataDir.migratedFrom };
+}
+
+function storageInfo(): StorageInfo {
+  return {
+    currentDir: dataDir.userDataDir,
+    mode: dataDir.mode,
+    defaultDataDir: dataDir.defaultDataDir,
+    exeDir: dataDir.exeDir,
+    isCustom: dataDir.mode === 'custom',
+    pointerFile: dataDir.pointerFile,
+    migratedFrom: dataDir.migratedFrom,
+    pendingMigration: dataDir.pendingMigration,
+    migrationError: dataDir.migrationError,
+    downloadDir: store?.get().settings.downloadDir ?? '',
+    systemDownloadDir: app.getPath('downloads'),
+    version: app.getVersion(),
+  };
 }
 
 async function syncControlServer(): Promise<void> {
@@ -103,6 +122,7 @@ function pushState(): void {
     locked,
     pinSet: Boolean(data.pinHash),
     control: controlInfo(),
+    version: app.getVersion(),
   };
   // 内容没变不推送，避免渲染层无谓全量重渲染（内存读数变化除外，它本身会让 JSON 不同）
   const json = JSON.stringify(payload);
@@ -142,6 +162,19 @@ function createWindow(): void {
     onProfile: () => pushState(),
     onStateChanged: () => pushState(),
     onShortcutInput: (input) => handleShortcut(input),
+    getDownloadDir: () => store.get().settings.downloadDir ?? '',
+    onDownload: (info) => {
+      // 事件日志脱敏：只记状态与文件名长度，不记 URL/文件名正文
+      eventLog ??= EventLog.inDir(dataDir.userDataDir);
+      eventLog.append({
+        type: 'download',
+        accountId: info.accountId,
+        length: info.filename.length,
+        outcome: info.state === 'completed' ? 'ok' : info.state === 'fallback' ? 'rejected' : 'error',
+        errorCode: info.state === 'completed' ? undefined : info.state,
+      });
+      if (win && !win.isDestroyed()) win.webContents.send('download:event', info);
+    },
   });
   views.setAccounts(store.get().accounts);
 
@@ -236,6 +269,7 @@ function registerIpc(): void {
       locked,
       pinSet: Boolean(data.pinHash),
       control: controlInfo(),
+      version: app.getVersion(),
     };
   });
 
@@ -322,6 +356,7 @@ function registerIpc(): void {
         lockOnStart: boolean;
         controlEnabled: boolean;
         fileRoots: string[];
+        downloadDir: string;
       }>,
     ) => {
       store.update((d) => Object.assign(d.settings, patch));
@@ -338,6 +373,109 @@ function registerIpc(): void {
     });
     if (result.canceled || !result.filePaths[0]) return null;
     return result.filePaths[0];
+  });
+
+  // ---- 存储位置（数据目录 + 下载目录；改数据位置只能经本地 UI） ----
+  ipcMain.handle('storage:getInfo', () => storageInfo());
+  ipcMain.handle('storage:dirSize', () => dirSizeBytes(dataDir.userDataDir));
+  ipcMain.handle('storage:openDataDir', async () => {
+    fs.mkdirSync(dataDir.userDataDir, { recursive: true });
+    return shell.openPath(dataDir.userDataDir);
+  });
+  ipcMain.handle('storage:openDownloadDir', async () => {
+    const dir = (store.get().settings.downloadDir ?? '').trim() || app.getPath('downloads');
+    fs.mkdirSync(dir, { recursive: true });
+    return shell.openPath(dir);
+  });
+
+  // 选目标并校验；不写指针，UI 二次确认后调 apply
+  ipcMain.handle('storage:pickDataDir', async () => {
+    if (!win) return null;
+    if (!app.isPackaged) return { error: '开发模式不支持更改数据存储位置' };
+    const result = await dialog.showOpenDialog(win, {
+      title: '选择数据存储位置（账号/登录/工单将迁到这里）',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const target = result.filePaths[0];
+    const validation = validateDataDirTarget(dataDir.userDataDir, target);
+    if (!validation.ok) return { error: validation.error, path: target };
+    return { path: target, hasExistingData: validation.hasExistingData };
+  });
+
+  const applyDataDir = (target: string, confirmedExisting: boolean) => {
+    if (!app.isPackaged) return { error: '开发模式不支持更改数据存储位置' };
+    const validation = validateDataDirTarget(dataDir.userDataDir, target);
+    if (!validation.ok) return { error: validation.error };
+    if (validation.hasExistingData && !confirmedExisting) {
+      return { needsConfirm: true, hasExistingData: true, path: target };
+    }
+    try {
+      const pointerFile = writeLocationPointer(dataDir, {
+        dataDir: path.resolve(target),
+        pendingMigrationFrom: dataDir.userDataDir,
+      });
+      dataDir.pointerFile = pointerFile;
+      dataDir.pendingMigration = { from: dataDir.userDataDir, to: path.resolve(target) };
+      dataDir.migrationError = undefined;
+      return { ok: true, pendingMigration: dataDir.pendingMigration, hasExistingData: validation.hasExistingData };
+    } catch (err) {
+      return { error: String(err) };
+    }
+  };
+  ipcMain.handle('storage:applyDataDir', (_e, target: string, confirmedExisting?: boolean) =>
+    applyDataDir(String(target ?? ''), confirmedExisting === true),
+  );
+  ipcMain.handle('storage:restoreDefaultDataDir', (_e, confirmedExisting?: boolean) => {
+    if (path.resolve(dataDir.userDataDir) === path.resolve(dataDir.defaultDataDir)) {
+      clearLocationPointer(dataDir);
+      dataDir.pendingMigration = undefined;
+      dataDir.migrationError = undefined;
+      return { ok: true, alreadyDefault: true };
+    }
+    return applyDataDir(dataDir.defaultDataDir, confirmedExisting === true);
+  });
+  ipcMain.handle('storage:cancelPendingMigration', () => {
+    // 取消待迁移：指针改为指向当前目录（自定义位置保持），不再迁移
+    try {
+      if (path.resolve(dataDir.userDataDir) === path.resolve(dataDir.defaultDataDir)) {
+        clearLocationPointer(dataDir);
+      } else {
+        dataDir.pointerFile = writeLocationPointer(dataDir, { dataDir: dataDir.userDataDir });
+      }
+      dataDir.pendingMigration = undefined;
+      dataDir.migrationError = undefined;
+      return { ok: true };
+    } catch (err) {
+      return { error: String(err) };
+    }
+  });
+  ipcMain.handle('app:restart', () => {
+    app.relaunch();
+    app.exit(0);
+  });
+
+  ipcMain.handle('storage:pickDownloadDir', async () => {
+    if (!win) return null;
+    const result = await dialog.showOpenDialog(win, {
+      title: '选择下载保存位置',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const dir = result.filePaths[0];
+    if (!ensureWritableDir(dir)) return { error: '所选文件夹不可写' };
+    store.update((d) => {
+      d.settings.downloadDir = dir;
+    });
+    pushState();
+    return { path: dir };
+  });
+  ipcMain.handle('storage:clearDownloadDir', () => {
+    store.update((d) => {
+      d.settings.downloadDir = '';
+    });
+    pushState();
+    return { ok: true };
   });
 
   ipcMain.handle('pin:set', (_e, pin: string) => {
@@ -388,7 +526,7 @@ function registerIpc(): void {
     store.update((d) => {
       d.accounts = data.accounts;
       // 旧备份可能没有新字段，补默认值
-      d.settings = { controlEnabled: true, fileRoots: [], ...(data.settings as Partial<typeof data.settings>) } as typeof data.settings;
+      d.settings = { controlEnabled: true, fileRoots: [], downloadDir: '', ...(data.settings as Partial<typeof data.settings>) } as typeof data.settings;
       d.cooldowns = data.cooldowns ?? [];
       d.activeAccountId = data.activeAccountId;
       d.split = data.split;

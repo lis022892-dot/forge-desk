@@ -41,14 +41,31 @@ export interface ControlInfo {
   migratedFrom?: string;
 }
 
+export interface StorageInfo {
+  currentDir: string;
+  mode: string;
+  defaultDataDir: string;
+  exeDir: string;
+  isCustom: boolean;
+  pointerFile: string;
+  migratedFrom?: string;
+  pendingMigration?: { from: string; to: string };
+  migrationError?: string;
+  downloadDir: string;
+  systemDownloadDir: string;
+  version: string;
+}
+
 export interface AppState {
   accounts: Account[];
+  version?: string;
   settings: {
     autoHibernateMinutes: number;
     pinEnabled: boolean;
     lockOnStart: boolean;
     controlEnabled: boolean;
     fileRoots: string[];
+    downloadDir?: string;
   };
   control: ControlInfo;
   cooldowns: Cooldown[];
