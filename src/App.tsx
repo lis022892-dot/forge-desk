@@ -216,7 +216,7 @@ export default function App() {
                       <div className="account-sub">
                         {account.note && <div>{account.note}</div>}
                         <div>
-                          {rt?.state === 'sleeping' ? t('休眠中') : rt?.memoryMB != null ? `${t('内存')} ≈ ${rt.memoryMB} MB` : t('运行中')}
+                          {rt?.state === 'sleeping' ? t('休眠中') : rt?.memoryMB != null ? `${t('内存')} ≈ ${rt.memoryMB} MB${rt.degraded ? ` · ${t('降级中')}` : ''}` : t('运行中')}
                           {rt?.loggedOut && <> <span className="chip out">{t('掉登录')}</span></>}
                           {cd && <> <CooldownChip endsAt={cd.endsAt} /></>}
                         </div>
@@ -251,6 +251,13 @@ export default function App() {
                 <span className="kbd">Ctrl+F</span> {t('查找 ·')} <span className="kbd">Ctrl+R</span> {t('刷新')}<br />
                 <span className="kbd">Ctrl+=/-</span> {t('缩放 ·')} <span className="kbd">Ctrl+M</span> {t('迷你窗')}
               </div>
+              {state.memory && (
+                <div style={{ color: 'var(--muted)', fontSize: 11 }}>
+                  {t('总占用')} ≈ {state.memory.totalMB} MB
+                  {state.memory.budgetMB > 0 && <> / {t('预算')} {state.memory.budgetMB} MB</>}
+                  {' · '}{state.memory.awakeCount}/{state.accounts.length}
+                </div>
+              )}
               <div style={{ color: 'var(--muted)', fontSize: 11 }}>{t('数据全本地 · 零遥测 · 无自动更新')}</div>
             </div>
           </div>
@@ -495,6 +502,7 @@ function SettingsModal({
   showToast: (m: string) => void;
 }) {
   const [hibernateMin, setHibernateMin] = useState(String(state.settings.autoHibernateMinutes));
+  const [budgetMB, setBudgetMB] = useState(String(state.settings.memoryBudgetMB ?? 0));
   const [pin, setPin] = useState('');
   const [pinEnabled, setPinEnabled] = useState(state.settings.pinEnabled);
   const [lockOnStart, setLockOnStart] = useState(state.settings.lockOnStart);
@@ -528,6 +536,11 @@ function SettingsModal({
         <div className="field">
           <label>{t('后台账号自动休眠（分钟，0 = 关闭）')}</label>
           <input type="number" min={0} value={hibernateMin} onChange={(e) => setHibernateMin(e.target.value)} />
+        </div>
+
+        <div className="field">
+          <label>{t('活跃内存预算（MB，默认 10240，0 = 不设；超预算按最久未用休眠后台账号）')}</label>
+          <input type="number" min={0} step={256} value={budgetMB} onChange={(e) => setBudgetMB(e.target.value)} />
         </div>
 
         <div className="field">
@@ -816,7 +829,10 @@ function SettingsModal({
           <button
             className="gold"
             onClick={async () => {
-              await api.updateSettings({ autoHibernateMinutes: Math.max(0, Number(hibernateMin) || 0) });
+              await api.updateSettings({
+                autoHibernateMinutes: Math.max(0, Number(hibernateMin) || 0),
+                memoryBudgetMB: Math.max(0, Number(budgetMB) || 0),
+              });
               onClose();
               showToast('设置已保存');
             }}

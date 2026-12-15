@@ -36,6 +36,13 @@ const DICT: Record<string, { en: string; ja: string }> = {
   '休眠中': { en: 'Sleeping', ja: 'スリープ中' },
   '运行中': { en: 'Running', ja: '実行中' },
   '内存': { en: 'Memory', ja: 'メモリ' },
+  '降级中': { en: 'Throttled', ja: '省メモリ中' },
+  '总占用': { en: 'Total', ja: '合計' },
+  '预算': { en: 'budget', ja: '予算' },
+  '活跃内存预算（MB，默认 10240，0 = 不设；超预算按最久未用休眠后台账号）': {
+    en: 'Active memory budget (MB, default 10240, 0 = off; over budget sleeps least-recently-used background accounts)',
+    ja: 'アクティブメモリ予算（MB、デフォルト10240、0=オフ。超過時は最古のバックグラウンドをスリープ）',
+  },
   '掉登录': { en: 'Logged out', ja: 'ログアウト' },
   '冷却': { en: 'Cooldown', ja: 'クールダウン' },
   '休眠': { en: 'Sleep', ja: 'スリープ' },

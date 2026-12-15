@@ -44,6 +44,8 @@ body {
 .sidebar-foot { padding: 10px 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 
 .account {
+  /* 账号很多时屏外行跳过渲染，侧栏滚动/切换不卡 */
+  content-visibility: auto; contain-intrinsic-size: auto 64px;
   display: flex; gap: 10px; align-items: flex-start; padding: 9px 10px; border-radius: 10px;
   cursor: pointer; border: 1px solid transparent; margin-bottom: 4px;
 }

@@ -123,6 +123,7 @@ function pushState(): void {
     activeAccountId: views.getActiveId(),
     split: views.getSplit(),
     runtime: views.runtimeStates(),
+    memory: views.memorySummary(store.get().settings.memoryBudgetMB ?? 0),
     locked,
     pinSet: Boolean(data.pinHash),
     control: controlInfo(),
@@ -270,6 +271,7 @@ function registerIpc(): void {
       activeAccountId: views.getActiveId(),
       split: views.getSplit(),
       runtime: views.runtimeStates(),
+      memory: views.memorySummary(store.get().settings.memoryBudgetMB ?? 0),
       locked,
       pinSet: Boolean(data.pinHash),
       control: controlInfo(),
@@ -356,6 +358,7 @@ function registerIpc(): void {
       _e,
       patch: Partial<{
         autoHibernateMinutes: number;
+        memoryBudgetMB: number;
         pinEnabled: boolean;
         lockOnStart: boolean;
         controlEnabled: boolean;
@@ -569,7 +572,10 @@ app.whenReady().then(() => {
   createWindow();
   void syncControlServer();
   setInterval(checkCooldowns, 15_000);
-  setInterval(() => views.autoHibernate(store.get().settings.autoHibernateMinutes), 60_000);
+  setInterval(
+    () => views.autoHibernate(store.get().settings.autoHibernateMinutes, store.get().settings.memoryBudgetMB ?? 0),
+    60_000,
+  );
   setInterval(pushState, 30_000); // 内存读数刷新（降频，内容不变时 pushState 内部去重）
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

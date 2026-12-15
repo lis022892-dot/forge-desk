@@ -2,6 +2,7 @@ import { BrowserWindow, Notification, WebContentsView, app, session, shell } fro
 import fs from 'node:fs';
 import type { Account, AccountRuntime } from './types';
 import { uniqueDownloadPath } from './storageLogic';
+import { aggregateAccountMemory, defaultDegradeMinutes, idleTier, planBudgetEvictions } from './memoryLogic';
 
 export interface DownloadEventInfo {
   state: 'completed' | 'cancelled' | 'interrupted' | 'fallback';
@@ -104,6 +105,11 @@ interface ViewEntry {
   view: WebContentsView;
   accountId: string;
   lastActiveAt: number;
+  /** 页面自身活动（页内导航/标题变化）时刻：生成回复期间刷新，防误休眠。 */
+  lastPageActivityAt: number;
+  degraded: boolean;
+  /** 该账号开出的 OAuth/登录弹窗：休眠时一并关闭，不留孤儿窗口占内存。 */
+  popups: Set<BrowserWindow>;
   loggedOut: boolean;
   profileName: string | null;
   profileAvatar: string | null;
@@ -214,6 +220,9 @@ export class ViewManager {
       view,
       accountId: account.id,
       lastActiveAt: Date.now(),
+      lastPageActivityAt: Date.now(),
+      degraded: false,
+      popups: new Set(),
       loggedOut: false,
       profileName: null,
       profileAvatar: null,
@@ -267,6 +276,8 @@ export class ViewManager {
           },
         });
         popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        entry.popups.add(popup);
+        popup.on('closed', () => entry.popups.delete(popup));
         void popup.loadURL(url);
       } else {
         void shell.openExternal(url);
@@ -301,7 +312,14 @@ export class ViewManager {
       checkLogin(url);
       void this.scrapeProfile(entry);
     });
-    wc.on('did-navigate-in-page', (_e, url) => checkLogin(url));
+    wc.on('did-navigate-in-page', (_e, url) => {
+      checkLogin(url);
+      entry.lastPageActivityAt = Date.now();
+    });
+    // 流式生成时标题/页内状态常变：作为「忙碌」信号，自动休眠与预算淘汰都避开
+    wc.on('page-title-updated', () => {
+      entry.lastPageActivityAt = Date.now();
+    });
     wc.on('did-finish-load', () => void this.scrapeProfile(entry));
     wc.on('before-input-event', (_e, input) => this.events.onShortcutInput(input));
   }
@@ -309,6 +327,7 @@ export class ViewManager {
   /** 尽力而为：从页面 DOM 抓 Muse 名字/头像，失败静默。节流：已有资料 60s 内不重抓 */
   private async scrapeProfile(entry: ViewEntry): Promise<void> {
     const now = Date.now();
+    if (entry.degraded) return;
     if (entry.profileName && now - entry.lastScrapeAt < 60_000) return;
     entry.lastScrapeAt = now;
     try {
@@ -334,6 +353,7 @@ export class ViewManager {
     this.activeId = accountId;
     const entry = this.ensureView(account);
     entry.lastActiveAt = Date.now();
+    entry.degraded = false;
     entry.view.setVisible(true);
     this.layout();
     entry.view.webContents.focus();
@@ -414,27 +434,110 @@ export class ViewManager {
   private destroyView(accountId: string): void {
     const entry = this.entries.get(accountId);
     if (!entry) return;
-    this.win.contentView.removeChildView(entry.view);
-    entry.view.webContents.close();
     this.entries.delete(accountId);
+    // 弹窗与主视图同属该账号：休眠一并关闭，不留孤儿渲染进程占内存
+    for (const popup of entry.popups) {
+      if (!popup.isDestroyed()) popup.close();
+    }
+    entry.popups.clear();
+    this.win.contentView.removeChildView(entry.view);
+    const wc = entry.view.webContents;
+    if (!wc.isDestroyed()) {
+      wc.stop();
+      // 先摘监听再关：闭包引用 entry/account，不摘会让已销毁视图被事件表留住
+      wc.removeAllListeners();
+      wc.close();
+    }
+    // session 分区（cookie/登录态）保留在磁盘，唤醒时 ensureView 原样复用
   }
 
-  /** 定时自动休眠：返回被休眠的账号 id 列表 */
-  autoHibernate(minutes: number): string[] {
-    if (minutes <= 0) return [];
-    const cutoff = Date.now() - minutes * 60_000;
+  /** 忙碌 = 正在加载/播放，或近 90 秒页面有活动（流式生成等）：不自动休眠、不被预算淘汰。 */
+  private isBusy(entry: ViewEntry, now: number): boolean {
+    const wc = entry.view.webContents;
+    if (wc.isDestroyed()) return false;
+    return wc.isLoading() || wc.isCurrentlyAudible() || now - entry.lastPageActivityAt < 90_000;
+  }
+
+  private isProtected(entry: ViewEntry, now: number): boolean {
+    const account = this.accounts.get(entry.accountId);
+    return (
+      entry.accountId === this.activeId ||
+      entry.accountId === this.splitRightId ||
+      Boolean(account?.pinned) ||
+      this.isBusy(entry, now)
+    );
+  }
+
+  /**
+   * 定时内存治理（每分钟一轮）：
+   * 1) 空闲分级——先降级（节流+停资料抓取，视图保留），到时休眠（销毁视图）；
+   * 2) 内存预算——总占用超 budgetMB 时按最久未用淘汰后台账号。
+   * 当前/分屏/置顶/忙碌账号两步都不动。返回本轮被休眠的账号 id。
+   */
+  autoHibernate(minutes: number, budgetMB = 0): string[] {
+    const now = Date.now();
     const slept: string[] = [];
-    for (const entry of [...this.entries.values()]) {
-      const account = this.accounts.get(entry.accountId);
-      if (!account || account.pinned) continue;
-      if (entry.accountId === this.activeId || entry.accountId === this.splitRightId) continue;
-      if (entry.lastActiveAt < cutoff) {
-        this.destroyView(entry.accountId);
-        slept.push(entry.accountId);
+    let changed = false;
+    if (minutes > 0) {
+      const degradeMin = defaultDegradeMinutes(minutes);
+      for (const entry of [...this.entries.values()]) {
+        if (this.isProtected(entry, now)) {
+          if (entry.degraded) { entry.degraded = false; changed = true; }
+          continue;
+        }
+        const tier = idleTier(entry.lastActiveAt, now, degradeMin, minutes);
+        if (tier === 'hibernate') {
+          this.destroyView(entry.accountId);
+          slept.push(entry.accountId);
+          changed = true;
+        } else if (tier === 'degraded' && !entry.degraded) {
+          entry.degraded = true;
+          entry.view.webContents.setBackgroundThrottling(true);
+          changed = true;
+        }
       }
     }
-    if (slept.length) this.events.onStateChanged();
+    if (budgetMB > 0) {
+      const { byAccountMB } = this.accountMemory();
+      const plan = planBudgetEvictions(
+        [...this.entries.values()].map((entry) => ({
+          id: entry.accountId,
+          memoryMB: byAccountMB.get(entry.accountId) ?? null,
+          lastActiveAt: entry.lastActiveAt,
+          protected: this.isProtected(entry, now),
+        })),
+        budgetMB,
+      );
+      for (const id of plan.evict) {
+        this.destroyView(id);
+        slept.push(id);
+        changed = true;
+      }
+    }
+    if (changed) this.events.onStateChanged();
     return slept;
+  }
+
+  /** 各账号渲染进程（含其弹窗）内存聚合：私有字节优先，共享 pid 均分。 */
+  private accountMemory(): { byAccountMB: Map<string, number>; totalMB: number } {
+    const pidOwners = new Map<number, string[]>();
+    const addOwner = (pid: number, id: string) => {
+      if (!pid) return;
+      const owners = pidOwners.get(pid) ?? [];
+      if (!owners.includes(id)) owners.push(id);
+      pidOwners.set(pid, owners);
+    };
+    for (const entry of this.entries.values()) {
+      addOwner(entry.view.webContents.getOSProcessId(), entry.accountId);
+      for (const popup of entry.popups) {
+        if (!popup.isDestroyed()) addOwner(popup.webContents.getOSProcessId(), entry.accountId);
+      }
+    }
+    return aggregateAccountMemory(app.getAppMetrics(), pidOwners);
+  }
+
+  memorySummary(budgetMB: number): { totalMB: number; budgetMB: number; awakeCount: number } {
+    return { totalMB: this.accountMemory().totalMB, budgetMB, awakeCount: this.entries.size };
   }
 
   reloadActive(): void {
@@ -502,8 +605,7 @@ export class ViewManager {
   }
 
   runtimeStates(): AccountRuntime[] {
-    const metrics = app.getAppMetrics();
-    const byPid = new Map(metrics.map((m) => [m.pid, m]));
+    const { byAccountMB } = this.accountMemory();
     return [...this.accounts.values()].map((account) => {
       const entry = this.entries.get(account.id);
       if (!entry) {
@@ -511,20 +613,19 @@ export class ViewManager {
           id: account.id,
           state: 'sleeping' as const,
           memoryMB: null,
+          degraded: false,
           loggedOut: false,
           zoom: 0,
           profileName: null,
           profileAvatar: null,
         };
       }
-      const pid = entry.view.webContents.getOSProcessId();
-      const metric = byPid.get(pid);
-      // 近似归属：渲染进程工作集（MB），非精确值
-      const memoryMB = metric ? Math.round((metric.memory.workingSetSize / 1024) * 10) / 10 : null;
       return {
         id: account.id,
         state: entry.accountId === this.activeId || entry.accountId === this.splitRightId ? ('active' as const) : ('background' as const),
-        memoryMB,
+        // 账号全部渲染进程（含弹窗）的私有内存聚合，仍为近似：共享 GPU/网络进程不拆分
+        memoryMB: byAccountMB.get(account.id) ?? null,
+        degraded: entry.degraded,
         loggedOut: entry.loggedOut,
         zoom: entry.view.webContents.getZoomLevel(),
         profileName: entry.profileName,

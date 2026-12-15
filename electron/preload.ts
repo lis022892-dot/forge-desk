@@ -20,6 +20,7 @@ const api = {
   updateSettings: (
     patch: Partial<{
       autoHibernateMinutes: number;
+      memoryBudgetMB: number;
       pinEnabled: boolean;
       lockOnStart: boolean;
       controlEnabled: boolean;

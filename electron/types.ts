@@ -9,6 +9,7 @@ export interface Account {
 
 export interface AppSettings {
   autoHibernateMinutes: number; // 0 = 关闭
+  memoryBudgetMB?: number; // 活跃账号总内存预算 MB，0 = 不设预算；超预算按最久未用休眠后台账号
   pinEnabled: boolean;
   lockOnStart: boolean;
   controlEnabled: boolean; // 本地控制接口（127.0.0.1 + token），默认开
@@ -40,7 +41,8 @@ export interface Cooldown {
 export interface AccountRuntime {
   id: string;
   state: 'active' | 'background' | 'sleeping' | 'not-created';
-  memoryMB: number | null; // 近似值
+  memoryMB: number | null; // 近似值（账号渲染进程私有内存聚合）
+  degraded?: boolean; // 空闲降级中（节流、视图保留）
   loggedOut: boolean;
   zoom: number;
   profileName: string | null;

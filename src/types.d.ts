@@ -19,6 +19,7 @@ export interface Runtime {
   id: string;
   state: 'active' | 'background' | 'sleeping' | 'not-created';
   memoryMB: number | null;
+  degraded?: boolean;
   loggedOut: boolean;
   zoom: number;
   profileName: string | null;
@@ -61,6 +62,7 @@ export interface AppState {
   version?: string;
   settings: {
     autoHibernateMinutes: number;
+    memoryBudgetMB?: number;
     pinEnabled: boolean;
     lockOnStart: boolean;
     controlEnabled: boolean;
@@ -72,6 +74,7 @@ export interface AppState {
   activeAccountId: string | null;
   split: { rightId: string | null; ratio: number };
   runtime: Runtime[];
+  memory?: { totalMB: number; budgetMB: number; awakeCount: number };
   locked: boolean;
   pinSet: boolean;
 }
