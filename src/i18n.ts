@@ -183,6 +183,28 @@ const DICT: Record<string, { en: string; ja: string }> = {
     en: 'Login, QR scan, password and payment are always yours — the API provides none of them.',
     ja: 'ログイン・QR・パスワード・支払いは常に本人操作。APIにはその機能はありません。',
   },
+  '🗺 画板': { en: '🗺 Board', ja: '🗺 ボード' },
+  '返回账号': { en: 'Back to accounts', ja: 'アカウントへ戻る' },
+  '加载画板…': { en: 'Loading board…', ja: 'ボード読込中…' },
+  '便签': { en: 'Note', ja: '付箋' },
+  '笔记本': { en: 'Notebook', ja: 'ノート' },
+  '群聊': { en: 'Group', ja: 'グループ' },
+  '群聊派单': { en: 'Group dispatch', ja: 'グループ配分' },
+  '员工': { en: 'Employee', ja: '従業員' },
+  '工单': { en: 'Job', ja: 'タスク' },
+  '适应画布': { en: 'Fit view', ja: '全体表示' },
+  '刷新数据': { en: 'Refresh data', ja: 'データ更新' },
+  '恢复隐藏节点': { en: 'Restore hidden', ja: '非表示を復元' },
+  '小地图': { en: 'Minimap', ja: 'ミニマップ' },
+  '滚轮缩放 · 拖空白平移 · 右侧圆点拖出连线 · Delete 删除选中': {
+    en: 'Scroll to zoom · drag to pan · drag right dot to link · Delete removes selection',
+    ja: 'ホイールで拡大 · ドラッグで移動 · 右の点から線を引く · Deleteで削除',
+  },
+  '打开': { en: 'Open', ja: '開く' },
+  '分屏': { en: 'Split', ja: '分割' },
+  '派单': { en: 'Dispatch', ja: '配分' },
+  '已派单进工单队列': { en: 'Dispatched to job queue', ja: 'タスクキューへ配分済み' },
+  '拖出连线': { en: 'Drag to link', ja: 'ドラッグで接続' },
 };
 
 let current: Lang = getLang();

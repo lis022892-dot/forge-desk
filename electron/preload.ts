@@ -2,8 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 const api = {
   getState: () => ipcRenderer.invoke('state:get'),
-  addAccount: (input: { name: string; note: string; url: string }) => ipcRenderer.invoke('account:add', input),
-  updateAccount: (id: string, patch: Partial<{ name: string; note: string; url: string; pinned: boolean }>) =>
+  addAccount: (input: { name: string; note: string; url: string; proxy?: string }) => ipcRenderer.invoke('account:add', input),
+  updateAccount: (id: string, patch: Partial<{ name: string; note: string; url: string; pinned: boolean; proxy: string }>) =>
     ipcRenderer.invoke('account:update', id, patch),
   removeAccount: (id: string) => ipcRenderer.invoke('account:remove', id),
   activate: (id: string) => ipcRenderer.invoke('view:activate', id),
@@ -15,6 +15,10 @@ const api = {
   find: (text: string, forward?: boolean) => ipcRenderer.invoke('view:find', text, forward),
   toggleMini: () => ipcRenderer.invoke('view:mini'),
   setOverlay: (open: boolean) => ipcRenderer.invoke('view:overlay', open),
+  getBoard: () => ipcRenderer.invoke('board:get'),
+  saveBoard: (board: unknown) => ipcRenderer.invoke('board:save', board),
+  dispatchJob: (input: { title?: string; prompt: string; backendId?: string | null }) =>
+    ipcRenderer.invoke('board:dispatch', input),
   setCooldown: (id: string, minutes: number) => ipcRenderer.invoke('cooldown:set', id, minutes),
   clearCooldown: (id: string) => ipcRenderer.invoke('cooldown:clear', id),
   updateSettings: (

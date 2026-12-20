@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, AppState, SkillBundleInfo, StorageInfo } from './types';
 import { getLang, setLang, t, type Lang } from './i18n';
+import Board from './Board';
 
 const api = window.forgeDesk;
 
@@ -31,6 +32,7 @@ export default function App() {
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState('');
   const [mini, setMini] = useState(false);
+  const [boardOpen, setBoardOpen] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [cooldownFor, setCooldownFor] = useState<string | null>(null);
@@ -51,8 +53,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void api.setOverlay(Boolean(showAccountForm || showSettings || showSkill || cooldownFor));
-  }, [showAccountForm, showSettings, showSkill, cooldownFor]);
+    void api.setOverlay(Boolean(showAccountForm || showSettings || showSkill || cooldownFor || boardOpen));
+  }, [showAccountForm, showSettings, showSkill, cooldownFor, boardOpen]);
 
   useEffect(() => {
     void api.getState().then((s) => setState(s as AppState));
@@ -157,6 +159,9 @@ export default function App() {
         <div className="topbar">
           <div className="logo">Forge<b>Desk</b></div>
           <span className="chip">{t('多 Muse 账号工作台')}</span>
+          <button className={boardOpen ? 'gold' : undefined} onClick={() => setBoardOpen((v) => !v)}>
+            {boardOpen ? t('返回账号') : t('🗺 画板')}
+          </button>
           <div className="spacer" />
           <button onClick={() => void api.reload()}>{t('刷新 (Ctrl+R)')}</button>
           <button onClick={() => setFindOpen(true)}>{t('查找 (Ctrl+F)')}</button>
@@ -201,7 +206,10 @@ export default function App() {
                   <div
                     key={account.id}
                     className={`account${isActive ? ' active' : ''}`}
-                    onClick={() => void api.activate(account.id)}
+                    onClick={() => {
+                      setBoardOpen(false);
+                      void api.activate(account.id);
+                    }}
                   >
                     <div className="avatar">
                       {rt?.profileAvatar ? <img src={rt.profileAvatar} alt="" /> : (rt?.profileName ?? account.name).slice(0, 1)}
@@ -264,14 +272,24 @@ export default function App() {
         )}
 
         <div className="content" ref={contentRef}>
-          {state.accounts.length === 0 && (
+          {boardOpen && !mini && (
+            <Board
+              state={state}
+              showToast={showToast}
+              onOpenAccount={(id) => {
+                setBoardOpen(false);
+                void api.activate(id);
+              }}
+            />
+          )}
+          {!boardOpen && state.accounts.length === 0 && (
             <div className="content-hint">
               <div style={{ fontSize: 18 }}>{t('欢迎使用 ForgeDesk')}</div>
               <div>{t('添加一个 Muse 账号开始。每个账号的登录状态互相隔离、保存在本机。')}</div>
               <button className="gold" onClick={() => setShowAccountForm('new')}>{t('添加账号')}</button>
             </div>
           )}
-          {splitRight && (
+          {!boardOpen && splitRight && (
             <div
               className="splitter"
               style={{ left: `${state.split.ratio * 100}%` }}
@@ -321,7 +339,7 @@ export default function App() {
               </button>
             </div>
           )}
-          {active && !mini && (
+          {active && !mini && !boardOpen && (
             <div style={{ position: 'absolute', bottom: 8, right: 12, color: 'var(--muted)', fontSize: 11, zIndex: 4 }}>
               当前：{active.name}
               {splitRight ? t(' · 分屏中（拖中间分割线调比例）') : ''}
@@ -438,6 +456,7 @@ function AccountForm({
   const [note, setNote] = useState(account?.note ?? '');
   const [url, setUrl] = useState(account?.url ?? 'https://muse.ai');
   const [pinned, setPinned] = useState(account?.pinned ?? false);
+  const [proxy, setProxy] = useState(account?.proxy ?? '');
   return (
     <div className="modal-mask" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -453,6 +472,10 @@ function AccountForm({
         <div className="field">
           <label>{t('目标 URL')}</label>
           <input value={url} onChange={(e) => setUrl(e.target.value)} />
+        </div>
+        <div className="field">
+          <label>{t('独立出口代理（可选）')}</label>
+          <input value={proxy} onChange={(e) => setProxy(e.target.value)} placeholder="socks5://127.0.0.1:1080 或 http://127.0.0.1:7890，空=直连" />
         </div>
         <label className="check">
           <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />
@@ -476,9 +499,9 @@ function AccountForm({
           <button
             className="gold"
             onClick={async () => {
-              if (account) await api.updateAccount(account.id, { name, note, url, pinned });
+              if (account) await api.updateAccount(account.id, { name, note, url, pinned, proxy: proxy.trim() });
               else {
-                const created = (await api.addAccount({ name, note, url })) as Account;
+                const created = (await api.addAccount({ name, note, url, proxy: proxy.trim() })) as Account;
                 if (pinned) await api.updateAccount(created.id, { pinned });
               }
               onSaved();

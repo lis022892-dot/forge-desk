@@ -4,6 +4,7 @@ export interface Account {
   note: string;
   url: string;
   pinned: boolean;
+  proxy?: string; // 每账号独立出口代理，如 socks5://127.0.0.1:1080 / http://127.0.0.1:7890，空=直连/系统
   createdAt: number;
 }
 
@@ -56,6 +57,42 @@ export interface StoreData {
   pinHash: string | null; // scrypt: salt:hash (hex)
   activeAccountId: string | null;
   split: { leftId: string | null; rightId: string | null; ratio: number } | null;
+  /** ComfyUI 式无限画板布局（节点/连线/视口）；null = 尚未初始化，渲染层首次打开时种子生成。 */
+  board: BoardData | null;
+}
+
+// ---- 无限画板（节点画布）----
+// 账号/员工/工单节点是真实台账的投影（refId 指向实体），群聊/笔记本/便签是画板自有节点。
+// 布局随 store 落盘（forge-desk-store.json），备份导出一并带走。
+
+export type BoardNodeKind = 'account' | 'employee' | 'job' | 'group' | 'notebook' | 'sticky';
+
+export interface BoardNode {
+  id: string; // 实体节点形如 account:<id> / employee:<handle> / job:<id>；自有节点 n-<uuid>
+  kind: BoardNodeKind;
+  refId?: string;
+  x: number;
+  y: number;
+  title?: string; // 自有节点标题（群聊/笔记本/便签）
+  text?: string; // 笔记本/便签正文、群聊备注
+  color?: string; // 便签颜色
+}
+
+export interface BoardEdge {
+  id: string;
+  from: string; // 输出口所在节点 id
+  to: string; // 输入口所在节点 id
+}
+
+export interface BoardData {
+  version: 1;
+  nodes: BoardNode[];
+  edges: BoardEdge[];
+  viewport: { x: number; y: number; zoom: number };
+  /** 用户从画板移除过的实体节点 id，自动同步不再加回（工具栏可恢复）。 */
+  hidden: string[];
+  /** 用户删过的自动连线键 `${from}->${to}`，自动同步不再加回。 */
+  removedAutoEdges: string[];
 }
 
 export interface SkillBundleInfo {

@@ -206,6 +206,9 @@ export class ViewManager {
     if (existing) return existing;
     const partition = `persist:forge-acct-${account.id}`;
     const ses = session.fromPartition(partition);
+    // 每账号独立出口：配了代理只走该账号 session，未配恢复系统/直连
+    const proxy = (account.proxy || '').trim();
+    void ses.setProxy(proxy ? { proxyRules: proxy } : { mode: 'system' });
     ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     this.wireDownloads(account, ses, partition);
     const view = new WebContentsView({

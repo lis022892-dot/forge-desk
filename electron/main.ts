@@ -13,7 +13,7 @@ import { deriveBackends } from './backendRegistry';
 import { JobStore } from './jobStore';
 import { EventLog } from './eventLog';
 import { EmployeeStore } from './employeeStore';
-import type { Account, StorageInfo } from './types';
+import type { Account, BoardData, StorageInfo } from './types';
 import { DEFAULT_URL } from './types';
 
 // 便携数据目录：必须在 app ready / 任何 session 访问之前决定 userData
@@ -279,13 +279,14 @@ function registerIpc(): void {
     };
   });
 
-  ipcMain.handle('account:add', (_e, input: { name: string; note: string; url: string }) => {
+  ipcMain.handle('account:add', (_e, input: { name: string; note: string; url: string; proxy?: string }) => {
     const account: Account = {
       id: newId(),
       name: input.name.trim() || '未命名账号',
       note: input.note ?? '',
       url: (input.url || '').trim() || DEFAULT_URL,
       pinned: false,
+      proxy: (input.proxy || '').trim() || undefined,
       createdAt: Date.now(),
     };
     store.update((d) => d.accounts.push(account));
@@ -337,6 +338,63 @@ function registerIpc(): void {
   ipcMain.handle('view:find', (_e, text: string, forward?: boolean) => views.findInActive(text, forward ?? true));
   ipcMain.handle('view:mini', () => views.toggleMini());
   ipcMain.handle('view:overlay', (_e, open: boolean) => views.setOverlay(open));
+
+  // 无限画板：布局存 store.board；员工/工单台账只读投影给渲染层生成节点。
+  // 台账实例与控制接口共用同一份（文件型存储，控制接口关着时也安全实例化）。
+  ipcMain.handle('board:get', () => {
+    jobStore ??= JobStore.inDir(dataDir.userDataDir);
+    employeeStore ??= EmployeeStore.inDir(dataDir.userDataDir);
+    return {
+      board: store.get().board,
+      employees: employeeStore.list().map((e) => ({
+        handle: e.handle,
+        displayName: e.displayName,
+        role: e.role,
+        accountId: e.accountId,
+        taskSeq: e.taskSeq,
+        concurrency: e.concurrency,
+      })),
+      jobs: jobStore
+        .list()
+        .slice(-30)
+        .map((j) => ({
+          id: j.id,
+          title: j.title,
+          prompt: j.prompt.slice(0, 200),
+          status: j.status,
+          backendId: j.backendId,
+          createdAt: j.createdAt,
+        })),
+    };
+  });
+  ipcMain.handle('board:save', (_e, board: BoardData) => {
+    // 渲染层是唯一写入方；只做形状与规模兜底，坏数据不落盘。
+    if (!board || board.version !== 1 || !Array.isArray(board.nodes) || !Array.isArray(board.edges)) return false;
+    if (board.nodes.length > 2000 || board.edges.length > 4000) return false;
+    const data = store.get();
+    data.board = board;
+    store.saveSoon(600);
+    return true;
+  });
+  ipcMain.handle('board:dispatch', (_e, input: { title?: string; prompt: string; backendId?: string | null }) => {
+    jobStore ??= JobStore.inDir(dataDir.userDataDir);
+    const prompt = (input.prompt ?? '').trim();
+    if (!prompt) return null;
+    const { job } = jobStore.enqueue({
+      idempotencyKey: `board-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      prompt,
+      title: input.title?.trim() || prompt.slice(0, 40),
+      backendId: input.backendId ?? null,
+    });
+    return {
+      id: job.id,
+      title: job.title,
+      prompt: job.prompt.slice(0, 200),
+      status: job.status,
+      backendId: job.backendId,
+      createdAt: job.createdAt,
+    };
+  });
 
   ipcMain.handle('cooldown:set', (_e, id: string, minutes: number) => {
     store.update((d) => {

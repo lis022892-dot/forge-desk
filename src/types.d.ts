@@ -12,6 +12,7 @@ export interface Account {
   note: string;
   url: string;
   pinned: boolean;
+  proxy?: string;
   createdAt: number;
 }
 
@@ -77,6 +78,58 @@ export interface AppState {
   memory?: { totalMB: number; budgetMB: number; awakeCount: number };
   locked: boolean;
   pinSet: boolean;
+}
+
+export type BoardNodeKind = 'account' | 'employee' | 'job' | 'group' | 'notebook' | 'sticky';
+
+export interface BoardNode {
+  id: string;
+  kind: BoardNodeKind;
+  refId?: string;
+  x: number;
+  y: number;
+  title?: string;
+  text?: string;
+  color?: string;
+}
+
+export interface BoardEdge {
+  id: string;
+  from: string;
+  to: string;
+}
+
+export interface BoardData {
+  version: 1;
+  nodes: BoardNode[];
+  edges: BoardEdge[];
+  viewport: { x: number; y: number; zoom: number };
+  hidden: string[];
+  removedAutoEdges: string[];
+}
+
+export interface BoardEmployee {
+  handle: string;
+  displayName: string;
+  role: string;
+  accountId: string | null;
+  taskSeq: number;
+  concurrency: number;
+}
+
+export interface BoardJob {
+  id: string;
+  title: string | null;
+  prompt: string;
+  status: string;
+  backendId: string | null;
+  createdAt: number;
+}
+
+export interface BoardPayload {
+  board: BoardData | null;
+  employees: BoardEmployee[];
+  jobs: BoardJob[];
 }
 
 export interface SkillBundleInfo {

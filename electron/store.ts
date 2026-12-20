@@ -13,6 +13,7 @@ function defaults(): StoreData {
     pinHash: null,
     activeAccountId: null,
     split: null,
+    board: null,
   };
 }
 

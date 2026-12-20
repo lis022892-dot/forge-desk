@@ -137,3 +137,63 @@ input:focus, textarea:focus { border-color: var(--gold); }
 .prompt-box { width: 100%; height: 130px; resize: vertical; font-size: 12px; line-height: 1.5; }
 .kbd { background: #26262c; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-size: 11px; }
 .shortcuts { color: var(--muted); font-size: 11px; line-height: 2; }
+
+/* ---- 无限画板（ComfyUI 式节点画布）---- */
+.board-wrap { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.board-toolbar {
+  flex: none; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--border); z-index: 6;
+}
+.board-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
+.board-hint { color: var(--muted); font-size: 11px; margin-left: auto; }
+.board-canvas {
+  flex: 1; position: relative; overflow: hidden; cursor: grab; touch-action: none;
+  background-color: #101013;
+  background-image:
+    linear-gradient(rgba(255,255,255,.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.045) 1px, transparent 1px);
+}
+.board-canvas:active { cursor: grabbing; }
+.board-world { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; will-change: transform; }
+.board-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.board-edge { fill: none; stroke: #8a8578; stroke-width: 2; opacity: .8; }
+.board-edge.selected { stroke: var(--gold2); stroke-width: 3; opacity: 1; }
+.board-edge.dragging { stroke: var(--gold2); stroke-dasharray: 6 4; }
+.board-edge-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+.board-edge-dot { fill: #8a8578; }
+.board-node {
+  position: absolute; left: 0; top: 0; background: var(--panel2);
+  border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.45); user-select: none;
+}
+.board-node.selected { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold), 0 6px 20px rgba(0,0,0,.45); }
+.board-node-header {
+  display: flex; align-items: center; gap: 7px; padding: 7px 10px; height: 34px;
+  border-top: 3px solid var(--gold); border-radius: 10px 10px 0 0;
+  background: rgba(255,255,255,.03); cursor: move;
+}
+.board-kind { font-size: 10px; font-weight: 700; letter-spacing: 1px; flex: none; }
+.board-node-title { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+.board-title-input { flex: 1; min-width: 0; padding: 2px 6px; font-size: 12px; }
+.board-color-btn { flex: none; }
+.board-node-body { padding: 9px 10px 10px; }
+.board-node-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.board-node-sub { color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: 2px; }
+.board-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.board-node-gone { color: var(--muted); font-size: 12px; padding: 4px 0; }
+.board-account-row { display: flex; gap: 9px; align-items: center; }
+.board-text { width: 100%; margin-top: 6px; resize: vertical; font-size: 12px; line-height: 1.55; user-select: text; }
+.board-port {
+  position: absolute; top: 11px; width: 12px; height: 12px; border-radius: 50%;
+  background: #232328; border: 2px solid #8a8578; z-index: 2;
+}
+.board-port.in { left: -7px; }
+.board-port.out { right: -7px; cursor: crosshair; }
+.board-port.out:hover { background: var(--gold2); border-color: var(--gold2); }
+.board-minimap {
+  position: absolute; right: 12px; bottom: 12px; z-index: 6; cursor: pointer;
+  background: rgba(21,21,24,.88); border: 1px solid var(--border); border-radius: 8px;
+}
+.chip.board-job-running, .chip.board-job-claimed { color: var(--green); border-color: var(--green); }
+.chip.board-job-queued, .chip.board-job-needs_approval { color: var(--amber); border-color: var(--amber); }
+.chip.board-job-failed { color: var(--red); border-color: var(--red); }
