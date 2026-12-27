@@ -120,8 +120,12 @@ export function bezierPath(x1: number, y1: number, x2: number, y2: number): stri
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
 }
 
+export function nodeWidth(n: BoardNode): number {
+  return n.w && n.w > 0 ? n.w : n.kind === 'shot' ? 280 : NODE_W;
+}
+
 export function outPort(n: BoardNode): { x: number; y: number } {
-  return { x: n.x + NODE_W, y: n.y + PORT_Y };
+  return { x: n.x + nodeWidth(n), y: n.y + PORT_Y };
 }
 export function inPort(n: BoardNode): { x: number; y: number } {
   return { x: n.x, y: n.y + PORT_Y };

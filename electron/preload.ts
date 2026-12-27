@@ -2,8 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 const api = {
   getState: () => ipcRenderer.invoke('state:get'),
-  addAccount: (input: { name: string; note: string; url: string; proxy?: string }) => ipcRenderer.invoke('account:add', input),
-  updateAccount: (id: string, patch: Partial<{ name: string; note: string; url: string; pinned: boolean; proxy: string }>) =>
+  addAccount: (input: { name: string; note: string; url: string; proxy?: string; tier?: 'main' | 'alt'; quotaNote?: string; resetAt?: number }) => ipcRenderer.invoke('account:add', input),
+  updateAccount: (id: string, patch: Partial<{ name: string; note: string; url: string; pinned: boolean; proxy: string; tier: 'main' | 'alt'; quotaNote: string; resetAt: number }>) =>
     ipcRenderer.invoke('account:update', id, patch),
   removeAccount: (id: string) => ipcRenderer.invoke('account:remove', id),
   activate: (id: string) => ipcRenderer.invoke('view:activate', id),
@@ -19,6 +19,19 @@ const api = {
   saveBoard: (board: unknown) => ipcRenderer.invoke('board:save', board),
   dispatchJob: (input: { title?: string; prompt: string; backendId?: string | null }) =>
     ipcRenderer.invoke('board:dispatch', input),
+  pickBoardMedia: (kind: 'image' | 'video') => ipcRenderer.invoke('board:pickMedia', kind),
+  boardMediaData: (filePath: string) => ipcRenderer.invoke('board:mediaData', filePath),
+  openBoardPath: (filePath: string) => ipcRenderer.invoke('board:openPath', filePath),
+  exportEpisode: (input: { suggestedName: string; json: string }) =>
+    ipcRenderer.invoke('board:exportEpisode', input),
+  importEpisode: () => ipcRenderer.invoke('board:importEpisode'),
+  dispatchGroup: (input: { mode: string; memberIds: string[]; prompt: string; reverseEnabled?: boolean }) =>
+    ipcRenderer.invoke('group:dispatch', input),
+  onGroupEvent: (cb: (ev: unknown) => void) => {
+    const listener = (_e: unknown, ev: unknown) => cb(ev);
+    ipcRenderer.on('group:event', listener as never);
+    return () => { ipcRenderer.removeListener('group:event', listener as never); };
+  },
   setCooldown: (id: string, minutes: number) => ipcRenderer.invoke('cooldown:set', id, minutes),
   clearCooldown: (id: string) => ipcRenderer.invoke('cooldown:clear', id),
   updateSettings: (

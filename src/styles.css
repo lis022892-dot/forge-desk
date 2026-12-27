@@ -197,3 +197,16 @@ input:focus, textarea:focus { border-color: var(--gold); }
 .chip.board-job-running, .chip.board-job-claimed { color: var(--green); border-color: var(--green); }
 .chip.board-job-queued, .chip.board-job-needs_approval { color: var(--amber); border-color: var(--amber); }
 .chip.board-job-failed { color: var(--red); border-color: var(--red); }
+
+/* ---- 短剧分镜 ---- */
+.board-episode { background: rgba(224,90,122,.06); border-style: dashed; border-color: rgba(224,90,122,.55); box-shadow: none; }
+.board-episode .board-node-body { pointer-events: auto; }
+.board-shot-field { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
+.board-shot-img { width: 100%; max-height: 150px; object-fit: cover; border-radius: 6px; display: block; }
+.board-shot-video { width: 100%; max-height: 220px; border-radius: 6px; display: block; background: #000; }
+.board-path { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.board-resize {
+  position: absolute; right: 2px; bottom: 2px; width: 14px; height: 14px; cursor: nwse-resize; z-index: 3;
+  border-right: 2px solid #8a8578; border-bottom: 2px solid #8a8578; border-radius: 0 0 8px 0; opacity: .7;
+}
+.board-resize:hover { opacity: 1; border-color: var(--gold2); }

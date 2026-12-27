@@ -9,11 +9,20 @@ import {
   inPort,
   jobNodeId,
   makeEdge,
+  nodeWidth,
   outPort,
   seedBoard,
   syncBoard,
   type BoardEntities,
 } from './boardLogic';
+import {
+  SHOT_STATUSES,
+  composeShotPrompt,
+  episodeShots,
+  exportEpisode,
+  nextShotNo,
+  parseEpisodeImport,
+} from './storyboardLogic';
 
 const api = window.forgeDesk;
 
@@ -24,6 +33,8 @@ const KIND_META: Record<BoardNode['kind'], { label: string; color: string }> = {
   job: { label: '工单', color: '#b48ce0' },
   notebook: { label: '笔记本', color: '#e08a5a' },
   sticky: { label: '便签', color: '#e8c96a' },
+  episode: { label: '短剧一集', color: '#e05a7a' },
+  shot: { label: '分镜', color: '#e05a7a' },
 };
 const STICKY_COLORS = ['#e8c96a', '#9fd08a', '#8ab8e0', '#e09ab0', '#c0a8e0'];
 const JOB_STATUS: Record<string, string> = {
@@ -57,6 +68,7 @@ export default function Board({ state, onOpenAccount, showToast }: Props) {
   const [linkDrag, setLinkDrag] = useState<{ from: string; x: number; y: number } | null>(null);
   const [dispatchDraft, setDispatchDraft] = useState<Record<string, string>>({});
   const [now, setNow] = useState(Date.now());
+  const [mediaCache, setMediaCache] = useState<Record<string, string | null>>({});
 
   const containerRef = useRef<HTMLDivElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
@@ -223,7 +235,9 @@ export default function Board({ state, onOpenAccount, showToast }: Props) {
           ? {
               ...b,
               nodes: b.nodes.map((n) =>
-                n.id === node.id ? { ...n, x: n.x + dx / zoom, y: n.y + dy / zoom } : n,
+                n.id === node.id || (node.kind === 'episode' && n.episodeId === node.id)
+                  ? { ...n, x: n.x + dx / zoom, y: n.y + dy / zoom }
+                  : n,
               ),
             }
           : b,
@@ -260,6 +274,31 @@ export default function Board({ state, onOpenAccount, showToast }: Props) {
     );
   };
 
+  const onResizeDown = (e: React.PointerEvent, node: BoardNode) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const zoom = boardRef.current?.viewport.zoom ?? 1;
+    startDrag((dx, dy) => {
+      setBoard((b) =>
+        b
+          ? {
+              ...b,
+              nodes: b.nodes.map((n) =>
+                n.id === node.id
+                  ? {
+                      ...n,
+                      w: Math.min(900, Math.max(220, nodeWidth(n) + dx / zoom)),
+                      h: n.kind === 'episode' ? Math.min(1600, Math.max(240, (n.h ?? 420) + dy / zoom)) : n.h,
+                    }
+                  : n,
+              ),
+            }
+          : b,
+      );
+    });
+  };
+
   const deleteSelected = useCallback(() => {
     if (!selected) return;
     setBoard((b) => {
@@ -280,7 +319,9 @@ export default function Board({ state, onOpenAccount, showToast }: Props) {
       if (!node) return b;
       return {
         ...b,
-        nodes: b.nodes.filter((n) => n.id !== selected.id),
+        nodes: b.nodes
+          .filter((n) => n.id !== selected.id)
+          .map((n) => (node.kind === 'episode' && n.episodeId === node.id ? { ...n, episodeId: undefined } : n)),
         edges: b.edges.filter((e) => e.from !== selected.id && e.to !== selected.id),
         hidden:
           node.kind === 'account' || node.kind === 'employee' || node.kind === 'job'
@@ -320,13 +361,183 @@ export default function Board({ state, onOpenAccount, showToast }: Props) {
     setSelected({ type: 'node', id: node.id });
   };
 
+  const boardCenter = () => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    return rect ? screenToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2) : { x: 0, y: 0 };
+  };
+
+  const addEpisode = () => {
+    const c = boardCenter();
+    const ep: BoardNode = {
+      id: `ep-${crypto.randomUUID()}`,
+      kind: 'episode',
+      x: c.x - 340,
+      y: c.y - 220,
+      w: 680,
+      h: 440,
+      title: `第 ${(board?.nodes.filter((n) => n.kind === 'episode').length ?? 0) + 1} 集`,
+    };
+    setBoard((b) => (b ? { ...b, nodes: [...b.nodes, ep] } : b));
+    setSelected({ type: 'node', id: ep.id });
+  };
+
+  const addShot = (episode?: BoardNode) => {
+    if (!board) return;
+    const ep = episode ?? board.nodes.find((n) => n.kind === 'episode' && selected?.id === n.id);
+    const no = ep ? nextShotNo(board, ep.id) : board.nodes.filter((n) => n.kind === 'shot').length + 1;
+    const siblings = ep ? episodeShots(board, ep.id) : [];
+    const last = siblings[siblings.length - 1];
+    const c = boardCenter();
+    const shot: BoardNode = {
+      id: `shot-${crypto.randomUUID()}`,
+      kind: 'shot',
+      episodeId: ep?.id,
+      shotNo: no,
+      title: `镜头 ${no}`,
+      prompt: '',
+      dialogue: '',
+      durationSec: 5,
+      status: 'pending',
+      w: 280,
+      x: ep ? ep.x + 24 + ((no - 1) % 2) * 304 : c.x - 140,
+      y: ep ? ep.y + 64 + Math.floor((no - 1) / 2) * 330 : c.y - 140,
+    };
+    setBoard((b) =>
+      b
+        ? {
+            ...b,
+            nodes: [...b.nodes, shot],
+            // 自动连上一镜，剧情顺序即连线顺序（可改可删）
+            edges: last ? [...b.edges, makeEdge(last.id, shot.id)] : b.edges,
+          }
+        : b,
+    );
+    setSelected({ type: 'node', id: shot.id });
+  };
+
+  const exportEpisodeNode = async (ep: BoardNode) => {
+    if (!board) return;
+    const data = exportEpisode(board, ep);
+    const path = (await api.exportEpisode({
+      suggestedName: `${data.title.replace(/[\\/:*?"<>|]/g, '_')}-分镜.json`,
+      json: JSON.stringify(data, null, 2),
+    })) as string | null;
+    showToast(path ? `已导出 ${data.shots.length} 个分镜：${path}` : t('已取消导出'));
+  };
+
+  const importEpisodeNode = async () => {
+    const res = (await api.importEpisode()) as { path: string; data?: unknown; error?: string } | null;
+    if (!res) return;
+    if (res.error) {
+      showToast(`导入失败：${res.error}`);
+      return;
+    }
+    const parsed = parseEpisodeImport(res.data);
+    if (!parsed) {
+      showToast(t('导入失败：JSON 里没找到分镜（shots 数组）'));
+      return;
+    }
+    const c = boardCenter();
+    const epId = `ep-${crypto.randomUUID()}`;
+    const cols = 2;
+    const rows = Math.ceil(parsed.shots.length / cols);
+    const ep: BoardNode = {
+      id: epId, kind: 'episode', x: c.x - 340, y: c.y - 220, w: 680,
+      h: Math.max(440, 90 + rows * 330), title: parsed.title,
+    };
+    const shotNodes: BoardNode[] = parsed.shots.map((sh, i) => ({
+      id: `shot-${crypto.randomUUID()}`,
+      kind: 'shot',
+      episodeId: epId,
+      shotNo: sh.shotNo,
+      title: sh.title,
+      prompt: sh.prompt,
+      dialogue: sh.dialogue,
+      durationSec: sh.durationSec,
+      status: sh.status,
+      refImagePath: sh.refImagePath,
+      outputPath: sh.outputPath,
+      w: 280,
+      x: ep.x + 24 + (i % cols) * 304,
+      y: ep.y + 64 + Math.floor(i / cols) * 330,
+    }));
+    const edges = shotNodes.slice(1).map((n, i) => makeEdge(shotNodes[i].id, n.id));
+    setBoard((b) => (b ? { ...b, nodes: [...b.nodes, ep, ...shotNodes], edges: [...b.edges, ...edges] } : b));
+    setSelected({ type: 'node', id: epId });
+    showToast(`已导入「${parsed.title}」${shotNodes.length} 个分镜`);
+  };
+
+  const loadMedia = async (filePath: string) => {
+    if (filePath in mediaCache) return;
+    setMediaCache((m) => ({ ...m, [filePath]: null }));
+    const data = (await api.boardMediaData(filePath)) as string | null;
+    setMediaCache((m) => ({ ...m, [filePath]: data }));
+    if (!data) showToast(t('预览不了（文件不存在或超过 64MB），点「打开文件」用外部播放器看'));
+  };
+
+  const pickShotMedia = async (shot: BoardNode, kind: 'image' | 'video') => {
+    const res = (await api.pickBoardMedia(kind)) as { path: string; name: string; thumb?: string } | null;
+    if (!res) return;
+    if (kind === 'image') {
+      updateNode(shot.id, { refImagePath: res.path, refImageData: res.thumb });
+    } else {
+      updateNode(shot.id, { outputPath: res.path, status: shot.status === 'locked' ? 'locked' : 'done' });
+      showToast(`成片已回填镜头 ${shot.shotNo ?? ''}：${res.name}`);
+    }
+  };
+
+  const pasteShotImage = (shot: BoardNode, e: React.ClipboardEvent) => {
+    const item = [...e.clipboardData.items].find((i) => i.type.startsWith('image/'));
+    const file = item?.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, 480 / img.width);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(img.src);
+      updateNode(shot.id, { refImageData: canvas.toDataURL('image/jpeg', 0.82), refImagePath: undefined });
+      showToast(t('定妆图已贴上（缩略存画板）'));
+    };
+    img.src = URL.createObjectURL(file);
+  };
+
+  // 派单生成：复用群聊通道（主号网页隔离、小号标记逻辑在主进程硬门）。
+  // 网页生成结果抓不回视频文件，如实标注待手动回填，不冒充自动出片。
+  const dispatchShot = async (shot: BoardNode, accountId: string) => {
+    if (!board || !accountId) return;
+    const ep = board.nodes.find((n) => n.id === shot.episodeId);
+    const account = state.accounts.find((a) => a.id === accountId);
+    updateNode(shot.id, { status: 'generating', dispatchAccountId: accountId, dispatchNote: `派单中 → ${account?.name ?? ''}…` });
+    const res = (await api.dispatchGroup({
+      mode: 'parallel',
+      memberIds: [accountId],
+      prompt: composeShotPrompt(ep?.title ?? '短剧', shot),
+      reverseEnabled: false,
+    })) as { ok: boolean; error?: string; steps?: { ok: boolean; error?: string }[] };
+    if (res.ok) {
+      updateNode(shot.id, {
+        status: 'generating',
+        dispatchNote: `已派给 ${account?.name ?? ''}（${new Date().toLocaleTimeString()}），生成完点「回填成片」选文件`,
+      });
+      showToast(`镜头 ${shot.shotNo ?? ''} 已派给 ${account?.name ?? ''}`);
+    } else {
+      const err = res.steps?.find((x) => !x.ok)?.error ?? res.error ?? '未知错误';
+      updateNode(shot.id, { status: 'pending', dispatchNote: `派单失败：${err}` });
+      showToast(`派单失败：${err}`);
+    }
+  };
+
   const fitView = useCallback(() => {
     const b = boardRef.current;
     const rect = containerRef.current?.getBoundingClientRect();
     if (!b || !rect || !b.nodes.length) return;
     const minX = Math.min(...b.nodes.map((n) => n.x));
     const minY = Math.min(...b.nodes.map((n) => n.y));
-    const maxX = Math.max(...b.nodes.map((n) => n.x + NODE_W));
+    const maxX = Math.max(...b.nodes.map((n) => n.x + nodeWidth(n)));
     const maxY = Math.max(...b.nodes.map((n) => n.y + 170));
     const zoom = Math.min(1.2, Math.max(0.15, Math.min(rect.width / (maxX - minX + 80), rect.height / (maxY - minY + 80))));
     setBoard({
@@ -402,13 +613,13 @@ export default function Board({ state, onOpenAccount, showToast }: Props) {
     if (!board.nodes.length) return;
     const minX = Math.min(...board.nodes.map((n) => n.x)) - 60;
     const minY = Math.min(...board.nodes.map((n) => n.y)) - 60;
-    const maxX = Math.max(...board.nodes.map((n) => n.x + NODE_W)) + 60;
+    const maxX = Math.max(...board.nodes.map((n) => n.x + nodeWidth(n))) + 60;
     const maxY = Math.max(...board.nodes.map((n) => n.y + 170)) + 60;
     const s = Math.min(W / (maxX - minX), H / (maxY - minY));
     for (const n of board.nodes) {
       ctx.fillStyle = KIND_META[n.kind].color;
       ctx.globalAlpha = 0.75;
-      ctx.fillRect((n.x - minX) * s, (n.y - minY) * s, NODE_W * s, 120 * s);
+      ctx.fillRect((n.x - minX) * s, (n.y - minY) * s, nodeWidth(n) * s, (n.kind === 'episode' ? (n.h ?? 420) : 120) * s);
     }
     ctx.globalAlpha = 1;
     const rect = containerRef.current?.getBoundingClientRect();
@@ -537,6 +748,112 @@ export default function Board({ state, onOpenAccount, showToast }: Props) {
         </>
       );
     }
+    if (node.kind === 'episode') {
+      const shots = episodeShots(board, node.id);
+      const total = shots.reduce((sum, x) => sum + (x.durationSec ?? 0), 0);
+      const done = shots.filter((x) => x.status === 'done' || x.status === 'locked').length;
+      return (
+        <div onPointerDown={(e) => e.stopPropagation()}>
+          <div className="board-node-sub">
+            {shots.length} {t('个分镜')} · {t('总时长')} {total}s · {t('已出片')} {done}/{shots.length}
+            {shots.length > 0 && <> · {shots.map((x) => x.shotNo ?? '?').join(' → ')}</>}
+          </div>
+          <div className="row" style={{ marginTop: 6, flexWrap: 'wrap' }}>
+            <button className="gold" onClick={() => addShot(node)}>＋{t('分镜')}</button>
+            <button onClick={() => void exportEpisodeNode(node)}>{t('导出 JSON')}</button>
+          </div>
+        </div>
+      );
+    }
+    if (node.kind === 'shot') {
+      const accountId = node.dispatchAccountId ?? state.activeAccountId ?? state.accounts[0]?.id ?? '';
+      const outputData = node.outputPath ? mediaCache[node.outputPath] : undefined;
+      return (
+        <div onPointerDown={(e) => e.stopPropagation()} onPaste={(e) => pasteShotImage(node, e)}>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <label className="board-shot-field">
+              {t('镜头号')}
+              <input
+                type="number" min={1} style={{ width: 52 }}
+                value={node.shotNo ?? 1}
+                onChange={(e) => updateNode(node.id, { shotNo: Math.max(1, Number(e.target.value) || 1) })}
+              />
+            </label>
+            <label className="board-shot-field">
+              {t('时长')}s
+              <input
+                type="number" min={1} style={{ width: 52 }}
+                value={node.durationSec ?? 5}
+                onChange={(e) => updateNode(node.id, { durationSec: Math.max(1, Number(e.target.value) || 5) })}
+              />
+            </label>
+            <select
+              value={node.status ?? 'pending'}
+              onChange={(e) => updateNode(node.id, { status: e.target.value as BoardNode['status'] })}
+            >
+              {SHOT_STATUSES.map((st) => (
+                <option key={st.id} value={st.id}>{t(st.label)}</option>
+              ))}
+            </select>
+          </div>
+          {(node.refImageData || node.refImagePath) && (
+            <div style={{ marginTop: 6 }}>
+              {node.refImageData && <img className="board-shot-img" src={node.refImageData} alt="" />}
+              {node.refImagePath && <div className="board-node-sub board-path" title={node.refImagePath}>{node.refImagePath}</div>}
+            </div>
+          )}
+          <textarea
+            className="board-text" rows={4}
+            placeholder={t('提示词（画面/动作/镜头）…')}
+            value={node.prompt ?? ''}
+            onChange={(e) => updateNode(node.id, { prompt: e.target.value })}
+          />
+          <textarea
+            className="board-text" rows={2}
+            placeholder={t('台词（可空）…')}
+            value={node.dialogue ?? ''}
+            onChange={(e) => updateNode(node.id, { dialogue: e.target.value })}
+          />
+          <div className="row" style={{ marginTop: 6, flexWrap: 'wrap', gap: 6 }}>
+            <button onClick={() => void pickShotMedia(node, 'image')}>{t('定妆图')}</button>
+            <span className="board-node-sub">{t('或点卡片 Ctrl+V 粘贴图')}</span>
+          </div>
+          <div className="row" style={{ marginTop: 6, flexWrap: 'wrap', gap: 6 }}>
+            <select
+              value={accountId}
+              onChange={(e) => updateNode(node.id, { dispatchAccountId: e.target.value })}
+              style={{ maxWidth: 130 }}
+            >
+              {state.accounts.map((a) => (
+                <option key={a.id} value={a.id}>{a.name}{a.tier === 'alt' ? '（小号）' : ''}</option>
+              ))}
+            </select>
+            <button
+              className="gold"
+              disabled={!accountId || !(node.prompt ?? '').trim()}
+              onClick={() => void dispatchShot(node, accountId)}
+            >
+              {t('派单生成')}
+            </button>
+            <button onClick={() => void pickShotMedia(node, 'video')}>{t('回填成片')}</button>
+          </div>
+          {node.dispatchNote && <div className="board-node-sub" style={{ marginTop: 6 }}>{node.dispatchNote}</div>}
+          {node.outputPath && (
+            <div style={{ marginTop: 6 }}>
+              <div className="board-node-sub board-path" title={node.outputPath}>{node.outputPath}</div>
+              {outputData ? (
+                <video className="board-shot-video" src={outputData} controls preload="metadata" />
+              ) : (
+                <div className="row" style={{ marginTop: 4, gap: 6 }}>
+                  <button onClick={() => void loadMedia(node.outputPath!)}>{t('预览成片')}</button>
+                  <button onClick={() => void api.openBoardPath(node.outputPath!)}>{t('打开文件')}</button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
     // notebook / sticky
     return (
       <textarea
@@ -554,6 +871,7 @@ export default function Board({ state, onOpenAccount, showToast }: Props) {
     if (node.kind === 'account') return state.accounts.find((a) => a.id === node.refId)?.name ?? t('账号');
     if (node.kind === 'employee') return employees.find((e) => e.handle === node.refId)?.displayName ?? t('员工');
     if (node.kind === 'job') return t('工单');
+    if (node.kind === 'shot') return node.title ?? `${t('镜头')} ${node.shotNo ?? ''}`;
     return node.title ?? KIND_META[node.kind].label;
   };
 
@@ -563,6 +881,10 @@ export default function Board({ state, onOpenAccount, showToast }: Props) {
         <button onClick={() => addFreeNode('sticky')}>＋{t('便签')}</button>
         <button onClick={() => addFreeNode('notebook')}>＋{t('笔记本')}</button>
         <button onClick={() => addFreeNode('group')}>＋{t('群聊')}</button>
+        <span className="board-sep" />
+        <button onClick={addEpisode}>＋{t('短剧一集')}</button>
+        <button onClick={() => addShot()}>＋{t('分镜')}</button>
+        <button onClick={() => void importEpisodeNode()}>{t('导入分镜 JSON')}</button>
         <span className="board-sep" />
         <button onClick={fitView}>{t('适应画布')}</button>
         <button onClick={() => setBoard({ ...board, viewport: { ...vp, zoom: 1 } })}>{Math.round(vp.zoom * 100)}%</button>
@@ -640,7 +962,7 @@ export default function Board({ state, onOpenAccount, showToast }: Props) {
               })()}
           </svg>
 
-          {board.nodes.map((node) => (
+          {[...board.nodes].sort((a, b) => Number(a.kind === 'episode') - Number(b.kind === 'episode')).map((node) => (
             <BoardNodeCard
               key={node.id}
               node={node}
@@ -651,12 +973,13 @@ export default function Board({ state, onOpenAccount, showToast }: Props) {
               onPortDown={onPortDown}
               onSelect={() => setSelected({ type: 'node', id: node.id })}
               onTitleEdit={() => {
-                if (node.kind === 'group' || node.kind === 'notebook' || node.kind === 'sticky') {
+                if (['group', 'notebook', 'sticky', 'episode', 'shot'].includes(node.kind)) {
                   setEditingTitle(node.id);
                 }
               }}
               onTitleChange={(title) => updateNode(node.id, { title })}
               onTitleDone={() => setEditingTitle(null)}
+              onResizeDown={onResizeDown}
               onCycleColor={() => {
                 const idx = STICKY_COLORS.indexOf(node.color ?? STICKY_COLORS[0]);
                 updateNode(node.id, { color: STICKY_COLORS[(idx + 1) % STICKY_COLORS.length] });
@@ -696,6 +1019,7 @@ const BoardNodeCard = memo(function BoardNodeCard({
   onTitleChange,
   onTitleDone,
   onCycleColor,
+  onResizeDown,
   children,
 }: {
   node: BoardNode;
@@ -709,15 +1033,16 @@ const BoardNodeCard = memo(function BoardNodeCard({
   onTitleChange: (title: string) => void;
   onTitleDone: () => void;
   onCycleColor: () => void;
+  onResizeDown: (e: React.PointerEvent, node: BoardNode) => void;
   children: React.ReactNode;
 }) {
   const meta = KIND_META[node.kind];
   const headerColor = node.kind === 'sticky' && node.color ? node.color : meta.color;
   return (
     <div
-      className={`board-node${selected ? ' selected' : ''}`}
+      className={`board-node${selected ? ' selected' : ''}${node.kind === 'episode' ? ' board-episode' : ''}`}
       data-node-id={node.id}
-      style={{ transform: `translate(${node.x}px, ${node.y}px)`, width: NODE_W }}
+      style={{ transform: `translate(${node.x}px, ${node.y}px)`, width: nodeWidth(node), minHeight: node.kind === 'episode' ? node.h ?? 420 : undefined }}
       onPointerDown={onSelect}
     >
       <div
@@ -758,6 +1083,9 @@ const BoardNodeCard = memo(function BoardNodeCard({
       </div>
       <div className="board-node-body">{children}</div>
       <span className="board-port in" />
+      {(node.kind === 'shot' || node.kind === 'episode') && (
+        <span className="board-resize" title={t('拖拽缩放')} onPointerDown={(e) => onResizeDown(e, node)} />
+      )}
       <span
         className="board-port out"
         title={t('拖出连线')}

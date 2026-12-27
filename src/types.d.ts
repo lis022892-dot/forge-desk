@@ -13,6 +13,9 @@ export interface Account {
   url: string;
   pinned: boolean;
   proxy?: string;
+  tier?: 'main' | 'alt';
+  quotaNote?: string;
+  resetAt?: number;
   createdAt: number;
 }
 
@@ -80,7 +83,10 @@ export interface AppState {
   pinSet: boolean;
 }
 
-export type BoardNodeKind = 'account' | 'employee' | 'job' | 'group' | 'notebook' | 'sticky';
+export type BoardNodeKind = 'account' | 'employee' | 'job' | 'group' | 'notebook' | 'sticky' | 'episode' | 'shot';
+
+/** 分镜卡状态：待生成 / 生成中 / 已出片 / 已定版。 */
+export type ShotStatus = 'pending' | 'generating' | 'done' | 'locked';
 
 export interface BoardNode {
   id: string;
@@ -91,6 +97,20 @@ export interface BoardNode {
   title?: string;
   text?: string;
   color?: string;
+  w?: number; // 可缩放节点（分镜卡/一集框）宽度，缺省 NODE_W
+  h?: number; // 一集框高度
+  // ---- 短剧分镜（kind='shot' / 'episode'）----
+  episodeId?: string; // 分镜卡所属一集框节点 id
+  shotNo?: number;
+  prompt?: string;
+  dialogue?: string;
+  durationSec?: number;
+  status?: ShotStatus;
+  refImagePath?: string; // 定妆/参考图本地路径
+  refImageData?: string; // 粘贴图缩略 dataURL（已降采样，随画板落盘）
+  outputPath?: string; // 成片本地路径（回填）
+  dispatchAccountId?: string; // 上次派单账号
+  dispatchNote?: string; // 派单结果如实记录（已派/失败原因/待手动回填）
 }
 
 export interface BoardEdge {

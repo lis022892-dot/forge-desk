@@ -5,6 +5,9 @@ export interface Account {
   url: string;
   pinned: boolean;
   proxy?: string; // 每账号独立出口代理，如 socks5://127.0.0.1:1080 / http://127.0.0.1:7890，空=直连/系统
+  tier?: 'main' | 'alt'; // 主号/小号；缺省=main。主号硬拦逆向通道（2026-12-23 红线），小号可试
+  quotaNote?: string; // 手动维护的额度备注（不走协议拉取）
+  resetAt?: number; // 手动维护的额度重置时间 epoch ms
   createdAt: number;
 }
 
@@ -65,7 +68,10 @@ export interface StoreData {
 // 账号/员工/工单节点是真实台账的投影（refId 指向实体），群聊/笔记本/便签是画板自有节点。
 // 布局随 store 落盘（forge-desk-store.json），备份导出一并带走。
 
-export type BoardNodeKind = 'account' | 'employee' | 'job' | 'group' | 'notebook' | 'sticky';
+export type BoardNodeKind = 'account' | 'employee' | 'job' | 'group' | 'notebook' | 'sticky' | 'episode' | 'shot';
+
+/** 分镜卡状态：待生成 / 生成中 / 已出片 / 已定版。 */
+export type ShotStatus = 'pending' | 'generating' | 'done' | 'locked';
 
 export interface BoardNode {
   id: string; // 实体节点形如 account:<id> / employee:<handle> / job:<id>；自有节点 n-<uuid>
@@ -73,9 +79,23 @@ export interface BoardNode {
   refId?: string;
   x: number;
   y: number;
-  title?: string; // 自有节点标题（群聊/笔记本/便签）
+  title?: string; // 自有节点标题（群聊/笔记本/便签/一集/分镜）
   text?: string; // 笔记本/便签正文、群聊备注
   color?: string; // 便签颜色
+  w?: number; // 可缩放节点（分镜卡/一集框）宽度，缺省 NODE_W
+  h?: number; // 一集框高度
+  // ---- 短剧分镜（kind='shot' / 'episode'）----
+  episodeId?: string;
+  shotNo?: number;
+  prompt?: string;
+  dialogue?: string;
+  durationSec?: number;
+  status?: ShotStatus;
+  refImagePath?: string;
+  refImageData?: string;
+  outputPath?: string;
+  dispatchAccountId?: string;
+  dispatchNote?: string;
 }
 
 export interface BoardEdge {

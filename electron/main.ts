@@ -1,4 +1,4 @@
-import { BrowserWindow, app, clipboard, dialog, ipcMain, shell } from 'electron';
+import { BrowserWindow, app, clipboard, dialog, ipcMain, nativeImage, shell } from 'electron';
 import path from 'node:path';
 import { Store } from './store';
 import { ViewManager } from './viewManager';
@@ -15,6 +15,8 @@ import { EventLog } from './eventLog';
 import { EmployeeStore } from './employeeStore';
 import type { Account, BoardData, StorageInfo } from './types';
 import { DEFAULT_URL } from './types';
+import { buildPlan, fillPrev, parseMentions, type GroupMode } from './groupLogic';
+import { sendViaReverse } from './reverseChannel';
 
 // 便携数据目录：必须在 app ready / 任何 session 访问之前决定 userData
 const dataDir: DataDirInfo = setupUserData();
@@ -279,7 +281,7 @@ function registerIpc(): void {
     };
   });
 
-  ipcMain.handle('account:add', (_e, input: { name: string; note: string; url: string; proxy?: string }) => {
+  ipcMain.handle('account:add', (_e, input: { name: string; note: string; url: string; proxy?: string; tier?: 'main' | 'alt'; quotaNote?: string; resetAt?: number }) => {
     const account: Account = {
       id: newId(),
       name: input.name.trim() || '未命名账号',
@@ -287,6 +289,9 @@ function registerIpc(): void {
       url: (input.url || '').trim() || DEFAULT_URL,
       pinned: false,
       proxy: (input.proxy || '').trim() || undefined,
+      tier: input.tier === 'alt' ? 'alt' : 'main',
+      quotaNote: input.quotaNote?.trim() || undefined,
+      resetAt: input.resetAt && input.resetAt > 0 ? input.resetAt : undefined,
       createdAt: Date.now(),
     };
     store.update((d) => d.accounts.push(account));
@@ -395,6 +400,162 @@ function registerIpc(): void {
       createdAt: job.createdAt,
     };
   });
+
+  // 短剧分镜：本地媒体选择/预览数据/一集导入导出。文件只引用本地路径，
+  // 预览 dataURL 按需现读不落盘（粘贴图缩略除外，由渲染层降采样后存画板）。
+  const MEDIA_MIME: Record<string, string> = {
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+    '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
+  };
+  ipcMain.handle('board:pickMedia', async (_e, kind: 'image' | 'video') => {
+    if (!win) return null;
+    const result = await dialog.showOpenDialog(win, {
+      title: kind === 'image' ? '选择定妆/参考图' : '选择成片文件回填',
+      properties: ['openFile'],
+      filters: kind === 'image'
+        ? [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }]
+        : [{ name: '视频', extensions: ['mp4', 'webm', 'mov', 'mkv'] }],
+    });
+    const filePath = result.canceled ? '' : result.filePaths[0];
+    if (!filePath) return null;
+    let thumb: string | undefined;
+    if (kind === 'image') {
+      const img = nativeImage.createFromPath(filePath);
+      if (!img.isEmpty()) {
+        const { width } = img.getSize();
+        thumb = (width > 360 ? img.resize({ width: 360 }) : img).toDataURL();
+      }
+    }
+    return { path: filePath, name: path.basename(filePath), thumb };
+  });
+  ipcMain.handle('board:mediaData', (_e, filePath: string) => {
+    // 成片预览：现读现给，64MB 上限防爆内存；超限/不存在如实返回 null，渲染层提示用外部播放器打开。
+    try {
+      const mime = MEDIA_MIME[path.extname(filePath).toLowerCase()];
+      if (!mime) return null;
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile() || stat.size > 64 * 1024 * 1024) return null;
+      return `data:${mime};base64,${fs.readFileSync(filePath).toString('base64')}`;
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.handle('board:openPath', async (_e, filePath: string) => {
+    if (!filePath || !fs.existsSync(filePath)) return '文件不存在';
+    return shell.openPath(filePath);
+  });
+  ipcMain.handle('board:exportEpisode', async (_e, input: { suggestedName: string; json: string }) => {
+    if (!win) return null;
+    const result = await dialog.showSaveDialog(win, {
+      title: '导出一集分镜 JSON',
+      defaultPath: input.suggestedName || 'episode.json',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (result.canceled || !result.filePath) return null;
+    fs.writeFileSync(result.filePath, input.json, 'utf8');
+    return result.filePath;
+  });
+  ipcMain.handle('board:importEpisode', async () => {
+    if (!win) return null;
+    const result = await dialog.showOpenDialog(win, {
+      title: '导入一集分镜 JSON',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    const filePath = result.canceled ? '' : result.filePaths[0];
+    if (!filePath) return null;
+    try {
+      return { path: filePath, data: JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown };
+    } catch (err) {
+      return { path: filePath, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  // 群聊协作：四模式派活。主号永远网页通道；逆向只放行显式小号（groupLogic 硬门+reverseChannel 复检）。
+  ipcMain.handle(
+    'group:dispatch',
+    async (
+      _e,
+      input: { mode: GroupMode; memberIds: string[]; prompt: string; reverseEnabled?: boolean },
+    ) => {
+      const accounts = store.get().accounts;
+      const members = input.memberIds
+        .map((id) => accounts.find((a) => a.id === id))
+        .filter((a): a is Account => Boolean(a))
+        .map((a) => ({ id: a.id, name: a.name, tier: a.tier }));
+      const { targets, body } = parseMentions(input.prompt ?? '', members);
+      if (!body || targets.length === 0) return { ok: false, error: '没有可派活的成员或正文为空', steps: [] };
+      const plan = buildPlan(input.mode, targets, body, input.reverseEnabled === true);
+      const emit = (payload: unknown) => win?.webContents.send('group:event', payload);
+      const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      // 等回复：页面文本变化后稳定约 6 秒视为回复完成（尽力而为，抓不到不冒充）
+      const waitReply = async (accountId: string, before: string): Promise<string> => {
+        let last = before;
+        let stable = 0;
+        for (let i = 0; i < 50; i++) {
+          await sleep(3000);
+          const now = await views.readPageText(accountId);
+          if (now !== last) { last = now; stable = 0; }
+          else if (now !== before && ++stable >= 2) break;
+        }
+        if (last === before) return '';
+        // 取新增尾部作为回复（粗粒度：去掉共同前缀）
+        let i = 0;
+        while (i < Math.min(before.length, last.length) && before[i] === last[i]) i++;
+        return last.slice(i).trim().slice(-6000);
+      };
+      const results: { accountId: string; name: string; role: string; channel: string; ok: boolean; attempts: number; error?: string; reply?: string }[] = [];
+      const runStep = async (step: (typeof plan)[number], prev: string) => {
+        emit({ type: 'step-start', accountId: step.accountId, name: step.name, role: step.role, channel: step.channel });
+        const text = step.dependsOnPrev ? fillPrev(step.prompt, prev) : step.prompt;
+        let res: { ok: boolean; error?: string } = { ok: false, error: '未发送' };
+        let reply = '';
+        let attempts = 0;
+        // 网页通道发送失败自动重试 1 次（页面未就绪/输入框未挂载是常见瞬时失败）；
+        // 逆向通道失败不重试（适配器未接时重试只会重复报错）。
+        const maxAttempts = step.channel === 'reverse' ? 1 : 2;
+        while (attempts < maxAttempts) {
+          attempts++;
+          if (attempts > 1) {
+            emit({ type: 'step-retry', accountId: step.accountId, name: step.name, attempts });
+            await sleep(2000);
+          }
+          if (step.channel === 'reverse') {
+            const account = accounts.find((a) => a.id === step.accountId)!;
+            try { res = await sendViaReverse(account, text); }
+            catch (e) { res = { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+          } else {
+            const before = step.dependsOnPrev || plan.length > 1 ? await views.readPageText(step.accountId) : '';
+            res = await views.sendPromptTo(step.accountId, text);
+            if (res.ok && input.mode !== 'parallel') reply = await waitReply(step.accountId, before);
+          }
+          if (res.ok) break;
+        }
+        const out = { accountId: step.accountId, name: step.name, role: step.role, channel: step.channel, ok: res.ok, attempts, error: res.error, reply: reply || undefined };
+        results.push(out);
+        // 事件日志只记元数据（账号/结果/尝试次数），不记正文
+        eventLog ??= EventLog.inDir(dataDir.userDataDir);
+        eventLog.append({
+          type: 'group.dispatch',
+          accountId: step.accountId,
+          route: input.mode,
+          count: attempts,
+          outcome: res.ok ? 'ok' : 'error',
+          errorCode: res.ok ? undefined : 'send_failed',
+        });
+        emit({ type: 'step-done', ...out });
+        return reply;
+      };
+      if (input.mode === 'parallel') {
+        await Promise.all(plan.map((step) => runStep(step, '')));
+      } else {
+        let prev = '';
+        for (const step of plan) prev = (await runStep(step, prev)) || prev;
+      }
+      emit({ type: 'all-done' });
+      return { ok: results.every((r) => r.ok), steps: results };
+    },
+  );
 
   ipcMain.handle('cooldown:set', (_e, id: string, minutes: number) => {
     store.update((d) => {

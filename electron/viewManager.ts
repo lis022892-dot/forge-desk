@@ -607,6 +607,63 @@ export class ViewManager {
     }
   }
 
+  /** 群聊派活：把文本填入指定账号（后台视图也可）聊天框并发送。走网页 DOM，不碰协议/cookie。 */
+  async sendPromptTo(accountId: string, text: string): Promise<{ ok: boolean; error?: string }> {
+    const wc = this.getWebContents(accountId);
+    if (!wc) return { ok: false, error: '账号不存在' };
+    if (this.isLoggedOut(accountId)) return { ok: false, error: '该账号掉登录，先切过去重新登录' };
+    if (wc.isLoading()) {
+      await Promise.race([new Promise<void>((r) => wc.once('did-finish-load', r)), new Promise((r) => setTimeout(r, 8000))]);
+    }
+    try {
+      const literal = JSON.stringify(text);
+      const result = (await wc.executeJavaScript(`(() => {
+        const visible = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && !el.disabled && !el.readOnly; };
+        const candidates = [...document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]')].filter(visible);
+        const el = candidates[candidates.length - 1];
+        if (!el) return { filled: false, submitted: false };
+        el.focus();
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+          const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set;
+          if (setter) setter.call(el, ${literal}); else el.value = ${literal};
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          document.execCommand('selectAll', false, null);
+          document.execCommand('insertText', false, ${literal});
+        }
+        const btns = [...document.querySelectorAll('button, [role="button"]')].filter(visible);
+        const send = btns.find((b) => /send|发送|提交|submit/i.test((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '').trim().slice(0, 20)));
+        if (send) { send.click(); return { filled: true, submitted: true }; }
+        for (const type of ['keydown', 'keypress', 'keyup']) {
+          el.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        }
+        return { filled: true, submitted: true };
+      })()`)) as { filled: boolean; submitted: boolean };
+      if (!result.filled) return { ok: false, error: '页面上没找到可见输入框（可能未登录或页面未就绪）' };
+      const entry = this.entries.get(accountId);
+      if (entry) { entry.lastActiveAt = Date.now(); entry.lastPageActivityAt = Date.now(); }
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /** 读指定账号页面可见文本（群聊抓回复用，截尾部）。 */
+  async readPageText(accountId: string): Promise<string> {
+    const wc = this.getWebContents(accountId);
+    if (!wc) return '';
+    try {
+      const text = (await wc.executeJavaScript(
+        `(() => (document.body ? document.body.innerText : '').slice(-30000))()`,
+      )) as string;
+      return typeof text === 'string' ? text : '';
+    } catch {
+      return '';
+    }
+  }
+
   runtimeStates(): AccountRuntime[] {
     const { byAccountMB } = this.accountMemory();
     return [...this.accounts.values()].map((account) => {

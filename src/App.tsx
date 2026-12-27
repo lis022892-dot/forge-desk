@@ -2,8 +2,22 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, AppState, SkillBundleInfo, StorageInfo } from './types';
 import { getLang, setLang, t, type Lang } from './i18n';
 import Board from './Board';
+import GroupChat from './GroupChat';
 
 const api = window.forgeDesk;
+
+/** 账号卡额度行（手动维护，不走协议拉取） */
+function quotaText(quotaNote?: string, resetAt?: number): string {
+  const parts: string[] = [];
+  if (quotaNote?.trim()) parts.push(`额度 ${quotaNote.trim()}`);
+  if (resetAt && resetAt > 0) {
+    const d = new Date(resetAt);
+    const label = `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const mins = Math.round((resetAt - Date.now()) / 60000);
+    parts.push(mins <= 0 ? `重置已过（${label}）` : `${label} 重置（${mins >= 1440 ? `${Math.floor(mins / 1440)}天后` : mins >= 60 ? `${Math.floor(mins / 60)}小时后` : `${mins}分钟后`}）`);
+  }
+  return parts.join(' · ');
+}
 
 function fmtCountdown(endsAt: number, now: number): string {
   const s = Math.max(0, Math.floor((endsAt - now) / 1000));
@@ -33,6 +47,7 @@ export default function App() {
   const [findText, setFindText] = useState('');
   const [mini, setMini] = useState(false);
   const [boardOpen, setBoardOpen] = useState(false);
+  const [groupOpen, setGroupOpen] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [cooldownFor, setCooldownFor] = useState<string | null>(null);
@@ -53,8 +68,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void api.setOverlay(Boolean(showAccountForm || showSettings || showSkill || cooldownFor || boardOpen));
-  }, [showAccountForm, showSettings, showSkill, cooldownFor, boardOpen]);
+    void api.setOverlay(Boolean(showAccountForm || showSettings || showSkill || cooldownFor || boardOpen || groupOpen));
+  }, [showAccountForm, showSettings, showSkill, cooldownFor, boardOpen, groupOpen]);
 
   useEffect(() => {
     void api.getState().then((s) => setState(s as AppState));
@@ -162,6 +177,7 @@ export default function App() {
           <button className={boardOpen ? 'gold' : undefined} onClick={() => setBoardOpen((v) => !v)}>
             {boardOpen ? t('返回账号') : t('🗺 画板')}
           </button>
+          <button onClick={() => setGroupOpen(true)}>{t('👥 群聊')}</button>
           <div className="spacer" />
           <button onClick={() => void api.reload()}>{t('刷新 (Ctrl+R)')}</button>
           <button onClick={() => setFindOpen(true)}>{t('查找 (Ctrl+F)')}</button>
@@ -219,10 +235,14 @@ export default function App() {
                       <div className="account-name">
                         {rt?.profileName ?? account.name}
                         {account.pinned && <span className="chip">{t('置顶')}</span>}
+                        <span className="chip">{account.tier === 'alt' ? t('小号') : t('主号')}</span>
                         {idx < 9 && <span className="kbd">Ctrl+{idx + 1}</span>}
                       </div>
                       <div className="account-sub">
                         {account.note && <div>{account.note}</div>}
+                        {(account.quotaNote || account.resetAt) && (
+                          <div>{quotaText(account.quotaNote, account.resetAt)}</div>
+                        )}
                         <div>
                           {rt?.state === 'sleeping' ? t('休眠中') : rt?.memoryMB != null ? `${t('内存')} ≈ ${rt.memoryMB} MB${rt.degraded ? ` · ${t('降级中')}` : ''}` : t('运行中')}
                           {rt?.loggedOut && <> <span className="chip out">{t('掉登录')}</span></>}
@@ -348,6 +368,10 @@ export default function App() {
         </div>
       </div>
 
+      {groupOpen && (
+        <GroupChat accounts={state.accounts} onClose={() => setGroupOpen(false)} showToast={showToast} />
+      )}
+
       {showAccountForm && (
         <AccountForm
           account={showAccountForm === 'new' ? null : showAccountForm}
@@ -457,6 +481,11 @@ function AccountForm({
   const [url, setUrl] = useState(account?.url ?? 'https://muse.ai');
   const [pinned, setPinned] = useState(account?.pinned ?? false);
   const [proxy, setProxy] = useState(account?.proxy ?? '');
+  const [tier, setTier] = useState<'main' | 'alt'>(account?.tier ?? 'main');
+  const [quotaNote, setQuotaNote] = useState(account?.quotaNote ?? '');
+  const [resetAt, setResetAt] = useState(
+    account?.resetAt ? new Date(account.resetAt - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '',
+  );
   return (
     <div className="modal-mask" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -476,6 +505,21 @@ function AccountForm({
         <div className="field">
           <label>{t('独立出口代理（可选）')}</label>
           <input value={proxy} onChange={(e) => setProxy(e.target.value)} placeholder="socks5://127.0.0.1:1080 或 http://127.0.0.1:7890，空=直连" />
+        </div>
+        <div className="field">
+          <label>{t('账号级别（主号永不逆向直连；小号可试逆向通道）')}</label>
+          <div className="row">
+            <button className={tier === 'main' ? 'gold' : undefined} onClick={() => setTier('main')}>{t('主号')}</button>
+            <button className={tier === 'alt' ? 'gold' : undefined} onClick={() => setTier('alt')}>{t('小号（闲置可试）')}</button>
+          </div>
+        </div>
+        <div className="field">
+          <label>{t('额度备注（手动维护，如：剩 60% / 周额度）')}</label>
+          <input value={quotaNote} onChange={(e) => setQuotaNote(e.target.value)} placeholder="可选" />
+        </div>
+        <div className="field">
+          <label>{t('额度重置时间（手动维护）')}</label>
+          <input type="datetime-local" value={resetAt} onChange={(e) => setResetAt(e.target.value)} />
         </div>
         <label className="check">
           <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />
@@ -499,9 +543,9 @@ function AccountForm({
           <button
             className="gold"
             onClick={async () => {
-              if (account) await api.updateAccount(account.id, { name, note, url, pinned, proxy: proxy.trim() });
+              if (account) await api.updateAccount(account.id, { name, note, url, pinned, proxy: proxy.trim(), tier, quotaNote: quotaNote.trim(), resetAt: resetAt ? new Date(resetAt).getTime() : 0 });
               else {
-                const created = (await api.addAccount({ name, note, url, proxy: proxy.trim() })) as Account;
+                const created = (await api.addAccount({ name, note, url, proxy: proxy.trim(), tier, quotaNote: quotaNote.trim(), resetAt: resetAt ? new Date(resetAt).getTime() : undefined })) as Account;
                 if (pinned) await api.updateAccount(created.id, { pinned });
               }
               onSaved();
