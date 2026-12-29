@@ -73,6 +73,15 @@ const api = {
   fillPrompt: (text: string) => ipcRenderer.invoke('skill:fill', text),
   copyText: (text: string) => ipcRenderer.invoke('clipboard:write', text),
   openExternal: (url: string) => ipcRenderer.invoke('shell:open', url),
+  getUpdateState: () => ipcRenderer.invoke('update:getState'),
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  applyUpdate: () => ipcRenderer.invoke('update:apply'),
+  onUpdateEvent: (cb: (state: unknown) => void) => {
+    const listener = (_e: unknown, state: unknown) => cb(state);
+    ipcRenderer.on('update:event', listener as never);
+    return () => { ipcRenderer.removeListener('update:event', listener as never); };
+  },
   onState: (cb: (state: unknown) => void) => {
     const listener = (_e: unknown, state: unknown) => cb(state);
     ipcRenderer.on('state:push', listener as never);

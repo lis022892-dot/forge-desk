@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Account, AppState, SkillBundleInfo, StorageInfo } from './types';
+import type { Account, AppState, SkillBundleInfo, StorageInfo, UpdateState } from './types';
 import { getLang, setLang, t, type Lang } from './i18n';
 import Board from './Board';
 import GroupChat from './GroupChat';
@@ -52,6 +52,8 @@ export default function App() {
   const [pinError, setPinError] = useState('');
   const [cooldownFor, setCooldownFor] = useState<string | null>(null);
   const [cooldownMinutes, setCooldownMinutes] = useState('30');
+  const [update, setUpdate] = useState<UpdateState | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
   const [, setLangTick] = useState<Lang>(getLang());
   useEffect(() => {
     const h = () => setLangTick(getLang());
@@ -78,6 +80,8 @@ export default function App() {
       if (action === 'find') setFindOpen(true);
       if (action === 'mini') setMini(payload === 1);
     });
+    void api.getUpdateState().then((u) => setUpdate(u as UpdateState));
+    const offUpdate = api.onUpdateEvent((u) => setUpdate(u as UpdateState));
     const offDownload = api.onDownload((info) => {
       if (info.state === 'completed') showToast(`${t('下载完成')}：${info.filename}`);
       else if (info.state === 'cancelled') showToast(t('下载已取消'));
@@ -88,6 +92,7 @@ export default function App() {
       off();
       offShortcut();
       offDownload();
+      offUpdate();
     };
   }, [showToast]);
 
@@ -202,6 +207,23 @@ export default function App() {
           </button>
           <button onClick={() => setShowSettings(true)}>{t('设置')}</button>
           {state.pinSet && <button onClick={() => void api.lock()}>{t('锁定')}</button>}
+        </div>
+      )}
+
+      {update && !updateDismissed && ['available', 'downloading', 'ready'].includes(update.phase) && (
+        <div className="update-banner">
+          <span>
+            {update.phase === 'available' && `🆕 有新版 ForgeDesk v${update.latestVersion}（当前 v${update.currentVersion}）`}
+            {update.phase === 'downloading' && `正在下载 v${update.latestVersion}… ${update.percent ?? 0}%`}
+            {update.phase === 'ready' && (update.message ?? `v${update.latestVersion} 已下载好`)}
+          </span>
+          {update.phase === 'available' && (
+            <button className="gold" onClick={() => void api.downloadUpdate()}>下载更新</button>
+          )}
+          {update.phase === 'ready' && (
+            <button className="gold" onClick={() => void api.applyUpdate()}>重启完成更新</button>
+          )}
+          <button onClick={() => setUpdateDismissed(true)}>稍后</button>
         </div>
       )}
 
@@ -420,6 +442,7 @@ export default function App() {
 
       {showSettings && (
         <SettingsModal
+          update={update}
           state={state}
           onClose={() => setShowSettings(false)}
           showToast={showToast}
@@ -561,10 +584,12 @@ function AccountForm({
 
 function SettingsModal({
   state,
+  update,
   onClose,
   showToast,
 }: {
   state: AppState;
+  update: UpdateState | null;
   onClose: () => void;
   showToast: (m: string) => void;
 }) {
@@ -883,12 +908,29 @@ function SettingsModal({
         </div>
 
         <div className="field">
-          <label>{t('版本')}</label>
+          <label>{t('版本与自动更新')}</label>
           <div className="row">
             <span className="chip">ForgeDesk v{state.version ?? '—'}</span>
-            <button onClick={() => void api.openExternal('https://github.com')}>{t('检查新版（打开 GitHub）')}</button>
+            <button
+              disabled={update?.phase === 'checking' || update?.phase === 'downloading'}
+              onClick={() => void api.checkUpdate()}
+            >
+              {update?.phase === 'checking' ? t('检查中…') : t('检查更新')}
+            </button>
+            {update?.phase === 'available' && (
+              <button className="gold" onClick={() => void api.downloadUpdate()}>
+                {t('下载新版')} v{update.latestVersion}
+              </button>
+            )}
+            {update?.phase === 'ready' && (
+              <button className="gold" onClick={() => void api.applyUpdate()}>{t('重启完成更新')}</button>
+            )}
           </div>
-          <div style={{ color: 'var(--muted)', fontSize: 11 }}>{t('无自动更新：新版手动下载替换即可。')}</div>
+          <div style={{ color: 'var(--muted)', fontSize: 11 }}>
+            {update?.phase === 'downloading'
+              ? `${t('正在下载')} v${update.latestVersion}… ${update.percent ?? 0}%`
+              : (update?.message ?? t('启动时自动检查新版，下载校验通过后点重启即可，账号数据不动。'))}
+          </div>
         </div>
 
         <div className="row end">

@@ -1,6 +1,6 @@
 # ForgeDesk — 多 Muse 账号桌面工作台
 
-把多个 Muse 账号装进一个桌面应用：每个账号独立登录、互不串号，快捷键秒切，分屏双开，休眠省内存。数据全部保存在本机，零遥测，无自动更新。
+把多个 Muse 账号装进一个桌面应用：每个账号独立登录、互不串号，快捷键秒切，分屏双开，休眠省内存。数据全部保存在本机，零遥测，带自动更新。
 
 ## 功能
 
@@ -28,7 +28,7 @@
 - **便携版** `ForgeDesk-<版本>-portable.exe`：双击即用，不写注册表。
 - **安装版** `ForgeDesk-<版本>-x64.exe`（NSIS）：可自选安装目录、建桌面快捷方式。
 
-无自动更新：出新版时手动下载新文件替换即可（设置里有「检查新版」外链按钮）。
+**自动更新（v1.5.0 起）**：启动时自动检查 GitHub 最新版，有新版顶部横幅提示，点「下载更新」→ 校验通过后点「重启完成更新」，全程不用手动下载覆盖。设置里也能手动「检查更新」。便携版更新时原地换 exe（同文件名，旧版留 `.bak` 备份，新版起不来自动回滚），`ForgeDesk-data` 数据与登录态不动；安装版自动下载安装包并静默安装。下载文件用 GitHub 报告的 sha256 校验，校验不过直接丢弃、旧版原样保留。
 
 ## 开发
 
@@ -40,7 +40,7 @@ npm run build      # vite build + 主进程 tsc
 npm run dist       # electron-builder 打 Windows 便携版 + NSIS
 ```
 
-技术栈：Electron 36 + React 19 + Vite 6 + TypeScript。发版：打 `v*` tag 触发 GitHub Actions 在 Windows 云端打包并发布 Release。
+技术栈：Electron 36 + React 19 + Vite 6 + TypeScript。发版：打 `v*` tag 触发 GitHub Actions 在 Windows 云端打包并发布 Release，流程见 `docs/RELEASE.md`。
 
 ## 安全说明
 
@@ -53,7 +53,7 @@ npm run dist       # electron-builder 打 Windows 便携版 + NSIS
 
 ## 与 MuseDesk 的关系
 
-本项目受开源项目 MuseDesk（github.com/Uki1206/muse-desk）的机制启发：我们学习了它的 session 分区隔离、掉登录检测、休眠/内存管理等公开做法，并做了安全审计。ForgeDesk 的代码全部自写、UI 自创，未复制其代码、视觉与文案；差异：无自动更新、无国内镜像预设、技能同步走本地技能包导入。MuseDesk 仓库未附 LICENSE 文件（package.json 标注 MIT），本项目按自研实现处理。
+本项目受开源项目 MuseDesk（github.com/Uki1206/muse-desk）的机制启发：我们学习了它的 session 分区隔离、掉登录检测、休眠/内存管理等公开做法，并做了安全审计。ForgeDesk 的代码全部自写、UI 自创，未复制其代码、视觉与文案；差异：无国内镜像预设、技能同步走本地技能包导入。MuseDesk 仓库未附 LICENSE 文件（package.json 标注 MIT），本项目按自研实现处理。
 
 ## 待真机验证清单（Windows 实机）
 

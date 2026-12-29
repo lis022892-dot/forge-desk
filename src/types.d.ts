@@ -158,3 +158,14 @@ export interface SkillBundleInfo {
   fileCount: number;
   prompt: string;
 }
+
+export interface UpdateState {
+  phase: 'idle' | 'checking' | 'uptodate' | 'available' | 'downloading' | 'ready' | 'applying' | 'error';
+  currentVersion: string;
+  latestVersion?: string;
+  percent?: number;
+  message?: string;
+  notes?: string;
+  releaseUrl?: string;
+  mode: 'portable' | 'nsis' | 'dev';
+}

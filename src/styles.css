@@ -210,3 +210,10 @@ input:focus, textarea:focus { border-color: var(--gold); }
   border-right: 2px solid #8a8578; border-bottom: 2px solid #8a8578; border-radius: 0 0 8px 0; opacity: .7;
 }
 .board-resize:hover { opacity: 1; border-color: var(--gold2); }
+
+.update-banner {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 8px 14px; background: #2a2113; color: var(--text);
+  border-bottom: 1px solid var(--gold); font-size: 13px;
+}
+.update-banner span { flex: 1; }

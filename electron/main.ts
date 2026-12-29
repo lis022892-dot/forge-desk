@@ -17,6 +17,8 @@ import type { Account, BoardData, StorageInfo } from './types';
 import { DEFAULT_URL } from './types';
 import { buildPlan, fillPrev, parseMentions, type GroupMode } from './groupLogic';
 import { sendViaReverse } from './reverseChannel';
+import { ForgeUpdater } from './updater';
+import type { InstallMode } from './updateLogic';
 
 // 便携数据目录：必须在 app ready / 任何 session 访问之前决定 userData
 const dataDir: DataDirInfo = setupUserData();
@@ -35,6 +37,32 @@ let control: ControlServer | null = null;
 let jobStore: JobStore | null = null;
 let eventLog: EventLog | null = null;
 let employeeStore: EmployeeStore | null = null;
+let updater: ForgeUpdater | null = null;
+
+function installMode(): InstallMode {
+  if (!app.isPackaged || process.defaultApp) return 'dev';
+  return process.env.PORTABLE_EXECUTABLE_DIR ? 'portable' : 'nsis';
+}
+
+function getUpdater(): ForgeUpdater {
+  if (!updater) {
+    updater = new ForgeUpdater({
+      currentVersion: app.getVersion(),
+      mode: installMode(),
+      updatesDir: path.join(dataDir.userDataDir, 'updates'),
+      portableExePath:
+        process.env.PORTABLE_EXECUTABLE_FILE ??
+        (process.env.PORTABLE_EXECUTABLE_DIR
+          ? path.join(process.env.PORTABLE_EXECUTABLE_DIR, `ForgeDesk-${app.getVersion()}-portable.exe`)
+          : null),
+      onState: (state) => {
+        if (win && !win.isDestroyed()) win.webContents.send('update:event', state);
+      },
+      quitApp: () => app.quit(),
+    });
+  }
+  return updater;
+}
 
 function controlInfo(): ControlInfo & { mode: string; migratedFrom?: string } {
   const base: ControlInfo = control
@@ -781,6 +809,10 @@ function registerIpc(): void {
     if (!ok) clipboard.writeText(text);
     return ok;
   });
+  ipcMain.handle('update:getState', () => getUpdater().getState());
+  ipcMain.handle('update:check', () => getUpdater().check());
+  ipcMain.handle('update:download', () => getUpdater().download());
+  ipcMain.handle('update:apply', () => getUpdater().applyAndRestart());
   ipcMain.handle('clipboard:write', (_e, text: string) => clipboard.writeText(text));
   ipcMain.handle('shell:open', (_e, url: string) => shell.openExternal(url));
 }
@@ -796,6 +828,8 @@ app.whenReady().then(() => {
     60_000,
   );
   setInterval(pushState, 30_000); // 内存读数刷新（降频，内容不变时 pushState 内部去重）
+  // 启动后静默检查更新：有新版才在界面提示，失败不打扰
+  setTimeout(() => { void getUpdater().check(); }, 8_000);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
